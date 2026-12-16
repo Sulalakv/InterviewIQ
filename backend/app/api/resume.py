@@ -64,12 +64,7 @@ def upload_resume(
 
     skills = extract_skills(technical_skills)
 
-    print("\n========== RESUME SECTIONS ==========\n")
-    print(resume_sections)
-    print("\n======================================\n")
-    print("\n========== EXTRACTED SKILLS ==========\n")
-    print(skills)
-    print("\n=======================================\n")
+    
 
     parsed_data = {
         "sections": resume_sections,
