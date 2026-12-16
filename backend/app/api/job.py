@@ -9,6 +9,7 @@ from backend.app.schemas.job import JobCreate
 from backend.app.models.resume import Resume
 from backend.app.models.job_match import JobMatch
 from backend.app.services.analysis.ai_job_matcher import AIJobMatchAnalyzer
+from backend.app.services.analysis.ollama_client import OllamaError
 
 
 router = APIRouter(
@@ -218,12 +219,32 @@ def match_resume_with_job(
     # Run AI job matching
     # -----------------------------------------------------
 
-    analyzer = AIJobMatchAnalyzer()
+    try:
 
-    result = analyzer.match(
-        resume.parsed_data,
-        job.description
+        analyzer = AIJobMatchAnalyzer()
+
+        result = analyzer.match(
+            resume.parsed_data,
+            job.description
     )
+
+    except OllamaError as error:
+
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "AI job analysis is currently unavailable "
+                "or could not produce a valid result. "
+                "Please try again."
+            )
+        ) from error
+
+    except ValueError as error:
+
+        raise HTTPException(
+            status_code=422,
+            detail=str(error)
+        ) from error
 
     # -----------------------------------------------------
     # Save match result

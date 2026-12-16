@@ -1,13 +1,19 @@
 from typing import Dict, Any
 
-from backend.app.services.analysis.job_matcher import JobMatchAnalyzer
-from backend.app.services.analysis.mock_ai_client import MockAIClient
+from backend.app.services.analysis.job_matcher import (
+    JobMatchAnalyzer
+)
+
+from backend.app.services.analysis.llm_job_client import (
+    LLMJobClient
+)
 
 
 class AIJobMatchAnalyzer(JobMatchAnalyzer):
 
     def __init__(self):
-        self.ai_client = MockAIClient()
+
+        self.ai_client = LLMJobClient()
 
     def match(
         self,
@@ -15,45 +21,7 @@ class AIJobMatchAnalyzer(JobMatchAnalyzer):
         job_description: str
     ) -> Dict[str, Any]:
 
-        result = self.ai_client.match_job(
+        return self.ai_client.match_job(
             resume_data,
             job_description
         )
-
-        return result
-
-
-if __name__ == "__main__":
-
-    matcher = AIJobMatchAnalyzer()
-
-    sample_resume = {
-        "skills": [
-            "Python",
-            "FastAPI",
-            "PostgreSQL",
-            "React.js"
-        ],
-        "sections": {
-            "experience": [
-                "Python Developer Intern"
-            ],
-            "projects": [
-                "InterviewIQ"
-            ]
-        }
-    }
-
-    job_description = """
-    We are looking for a Python Backend Developer
-    with FastAPI, PostgreSQL, Docker and AWS experience.
-    """
-
-    result = matcher.match(
-        sample_resume,
-        job_description
-    )
-
-    print("\n========== JOB MATCH RESULT ==========\n")
-    print(result)
-    print("\n======================================")
