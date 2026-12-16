@@ -1,9 +1,11 @@
+
 import axios from "axios";
 
 const api = axios.create({
   baseURL: "http://127.0.0.1:8000",
 });
 
+// Request interceptor
 api.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem("access_token");
@@ -19,14 +21,22 @@ api.interceptors.request.use(
   }
 );
 
+// Response interceptor
 api.interceptors.response.use(
   (response) => {
     return response;
   },
   (error) => {
-    if (error.response?.status === 401) {
+    const requestUrl = error.config?.url || "";
+
+    const isLoginRequest = requestUrl === "/users/login";
+
+    if (error.response?.status === 401 && !isLoginRequest) {
       localStorage.removeItem("access_token");
-      window.location.href = "/login";
+
+      if (window.location.pathname !== "/login") {
+        window.location.href = "/login";
+      }
     }
 
     return Promise.reject(error);

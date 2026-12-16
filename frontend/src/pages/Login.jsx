@@ -1,8 +1,11 @@
+
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { loginUser } from "../api/auth";
 
 function Login() {
+  const navigate = useNavigate();
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
@@ -18,17 +21,14 @@ function Login() {
     try {
       const data = await loginUser(email, password);
 
-      console.log("LOGIN SUCCESS:", data);
       localStorage.setItem(
         "access_token",
         data.access_token
-    );
+      );
 
-      window.location.href = "/dashboard";
+      navigate("/dashboard", { replace: true });
 
     } catch (error) {
-      console.error("LOGIN ERROR:", error);
-
       if (error.response) {
         const detail = error.response.data?.detail;
 
@@ -41,11 +41,11 @@ function Login() {
               .join(", ")
           );
         } else {
-          setError("Invalid email or password.");
+          setError("Unable to log in. Please try again.");
         }
       } else {
         setError(
-          "Unable to connect to the server. Make sure FastAPI is running."
+          "Unable to connect to the server. Please try again later."
         );
       }
     } finally {
@@ -63,7 +63,7 @@ function Login() {
         </div>
 
         {error && (
-          <div className="error-message">
+          <div className="error-message" role="alert">
             {error}
           </div>
         )}
@@ -71,25 +71,29 @@ function Login() {
         <form onSubmit={handleSubmit}>
 
           <div className="form-group">
-            <label>Email</label>
+            <label htmlFor="email">Email</label>
 
             <input
+              id="email"
               type="email"
               placeholder="Enter your email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              autoComplete="email"
               required
             />
           </div>
 
           <div className="form-group">
-            <label>Password</label>
+            <label htmlFor="password">Password</label>
 
             <input
+              id="password"
               type="password"
               placeholder="Enter your password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
+              autoComplete="current-password"
               required
             />
           </div>

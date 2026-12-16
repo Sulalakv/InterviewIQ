@@ -1,15 +1,17 @@
-import pymupdf
+
+from pypdf import PdfReader
 
 
-def extract_text_from_pdf(file_path: str):
+def extract_text_from_pdf(file_path: str) -> str:
 
-    doc = pymupdf.open(file_path)
+    reader = PdfReader(file_path)
 
-    text = ""
+    text = []
 
-    for page in doc:
-        text += page.get_text()
+    for page in reader.pages:
+        page_text = page.extract_text()
 
-    doc.close()
+        if page_text:
+            text.append(page_text)
 
-    return text
+    return "\n".join(text)

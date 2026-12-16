@@ -1,49 +1,42 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import api from "../api/axios";
 
 function Dashboard() {
+  const navigate = useNavigate();
   const [dashboard, setDashboard] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    const fetchDashboard = async () => {
-      try {
-        const token = localStorage.getItem("access_token");
+  const handleLogout = () => {
+    localStorage.removeItem("access_token");
+    navigate("/login", { replace: true });
+  };
+  
+useEffect(() => {
+  const fetchDashboard = async () => {
+    try {
+      const response = await api.get("/dashboard/");
 
-        if (!token) {
-          window.location.href = "/login";
-          return;
-        }
+      setDashboard(response.data);
 
-        const response = await api.get("/dashboard/", {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        });
+    } catch (error) {
+      const detail = error.response?.data?.detail;
 
-        setDashboard(response.data);
-      } catch (error) {
-        console.error("DASHBOARD ERROR:", error);
+      setError(
+        typeof detail === "string"
+          ? detail
+          : "Unable to load dashboard. Please try again."
+      );
 
-        if (error.response?.status === 401) {
-          localStorage.removeItem("access_token");
-          window.location.href = "/login";
-          return;
-        }
+    } finally {
+      setLoading(false);
+    }
+  };
 
-        setError(
-          error.response?.data?.detail ||
-          "Unable to load dashboard."
-        );
-      } finally {
-        setLoading(false);
-      }
-    };
+  fetchDashboard();
+}, []);
 
-    fetchDashboard();
-  }, []);
 
   if (loading) {
     return (
@@ -105,10 +98,7 @@ function Dashboard() {
 
           <button
             className="logout-button"
-            onClick={() => {
-              localStorage.removeItem("access_token");
-              window.location.href = "/login";
-            }}
+            onClick={handleLogout}
           >
             Logout
           </button>

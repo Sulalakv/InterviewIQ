@@ -1,10 +1,17 @@
+
 import re
 
 
-def clean_skill(skill: str):
+def clean_skill(skill: str) -> str:
     skill = skill.strip()
 
-    skill = re.sub(r"^[•●▪◦‣\-–—]+\s*", "", skill)
+    # Remove leading bullet symbols
+    skill = re.sub(
+        r"^[•●▪◦‣\-–—]+\s*", "", skill
+    )
+
+    # Normalize extra whitespace
+    skill = re.sub(r"\s+", " ", skill)
 
     return skill.strip()
 
@@ -13,44 +20,31 @@ def add_unique_skill(skills: list[str], skill: str):
     skill = clean_skill(skill)
 
     if skill and not any(
-        existing.lower() == skill.lower()
+        existing.casefold() == skill.casefold()
         for existing in skills
     ):
         skills.append(skill)
 
 
-def extract_skills(technical_skills: list[str]):
+def extract_skills(technical_skills: list[str]) -> list[str]:
     skills = []
 
     for line in technical_skills:
-        line = line.strip()
+        line = clean_skill(line)
 
         if not line:
             continue
 
-        # Format: Languages: Python, JavaScript, C
+        # Remove category labels
+        # Example: Languages: Python, JavaScript
         if ":" in line:
-            _, skill_list = line.split(":", 1)
+            _, line = line.split(":", 1)
 
-            for skill in skill_list.split(","):
-                add_unique_skill(skills, skill)
+        # Support multiple skill separators
+        skill_list = re.split(r"[,|;•·●▪◦‣]", line)
 
-        # Format: • Python / - Python
-        elif line.startswith(("•", "●", "▪", "◦", "‣", "-", "–", "—")):
-            skill = clean_skill(line)
-
-            if skill:
-                add_unique_skill(skills, skill)
-
-        # Format: Python | JavaScript | SQL
-        elif "|" in line:
-            for skill in line.split("|"):
-                add_unique_skill(skills, skill)
-
-        # Format: Python; JavaScript; SQL
-        elif ";" in line:
-            for skill in line.split(";"):
-                add_unique_skill(skills, skill)
+        for skill in skill_list:
+            add_unique_skill(skills, skill)
 
     return skills
 
@@ -58,11 +52,22 @@ def extract_skills(technical_skills: list[str]):
 if __name__ == "__main__":
 
     technical_skills = [
-        "Languages: Python, JavaScript, C",
-        "• python",
+        "Languages: Python, JavaScript, SQL, C",
+        "Backend: FastAPI, Django, Flask",
+        "Databases: PostgreSQL, MySQL, SQLite",
+        "• Python",
         "• PYTHON",
-        "Python | JavaScript | SQL",
-        "SQL; Git"
+        "React.js | HTML5 | CSS3",
+        "Git; GitHub",
+        "Docker · AWS",
+        "• NumPy, Pandas",
+        "WebSockets",
+        "C++",
+        "C#",
+        "REST API design"
     ]
 
-    print(extract_skills(technical_skills))
+    result = extract_skills(technical_skills)
+
+    print("Detected skills:", result)
+    print("Total skills:", len(result))
