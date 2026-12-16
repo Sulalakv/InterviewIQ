@@ -5,14 +5,21 @@ from backend.app.database.dependencies import get_db
 from backend.app.core.oauth2 import get_current_user
 from backend.app.models.user import User
 from backend.app.models.resume import Resume
-import shutil
+
 import os
 import uuid
-from backend.app.services.resume_parser import extract_text_from_pdf
+from backend.app.services.resume_parser import extract_resume_text
+from pypdf.errors import PdfReadError
+import logging
 from backend.app.services.resume_sections import extract_sections
 from backend.app.services.skill_extractor import extract_skills
 from backend.app.models.resume_analysis import ResumeAnalysis
 from backend.app.services.analysis.ai_analyzer import AIResumeAnalyzer
+
+logger = logging.getLogger(__name__)
+
+MAX_RESUME_SIZE = 10 * 1024 * 1024
+UPLOAD_DIRECTORY = "uploads"
 
 router = APIRouter(
     prefix="/resume",
@@ -28,69 +35,186 @@ def test_resume():
 
 
 
-
 @router.post("/upload")
 def upload_resume(
     resume: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
-    
-): 
-    allowed_types = [
-        "application/pdf",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    ]
-    if resume.content_type not in allowed_types:
+):
+
+    allowed_types = {
+        ".pdf": "application/pdf",
+        ".docx": (
+            "application/vnd.openxmlformats-officedocument"
+            ".wordprocessingml.document"
+        )
+    }
+
+    original_filename = os.path.basename(
+        (resume.filename or "").replace("\\", "/")
+    )
+
+    file_extension = os.path.splitext(
+        original_filename
+    )[1].lower()
+
+    # Validate file extension
+    if file_extension not in allowed_types:
+
         raise HTTPException(
             status_code=400,
-            detail="only pdf and docx files are allowed."
+            detail="Only PDF and DOCX files are supported."
         )
-    file_extension = os.path.splitext(resume.filename)[1]
+
+    # Validate declared content type
+    if resume.content_type != allowed_types[file_extension]:
+
+        raise HTTPException(
+            status_code=400,
+            detail="File type does not match its extension."
+        )
+
+    os.makedirs(
+        UPLOAD_DIRECTORY,
+        exist_ok=True
+    )
+
     unique_filename = f"{uuid.uuid4()}{file_extension}"
+
     file_path = os.path.join(
-        "uploads",
+        UPLOAD_DIRECTORY,
         unique_filename
     )
-    with open(file_path,"wb") as buffer:
-        shutil.copyfileobj(
-            resume.file,
-            buffer
+
+    saved_successfully = False
+    file_created = False
+    file_size = 0
+
+    try:
+
+        # Copy file while enforcing the size limit
+        with open(file_path, "xb") as buffer:
+            file_created = True
+            while True:
+
+                chunk = resume.file.read(1024 * 1024)
+
+                if not chunk:
+                    break
+
+                file_size += len(chunk)
+
+                if file_size > MAX_RESUME_SIZE:
+
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Resume must not exceed 10 MB."
+                    )
+
+                buffer.write(chunk)
+
+        if file_size == 0:
+
+            raise HTTPException(
+                status_code=400,
+                detail="The uploaded file is empty."
+            )
+
+        # Extract resume text
+        try:
+
+            resume_text = extract_resume_text(file_path)
+
+        except (ValueError, PdfReadError, OSError) as error:
+
+            logger.warning(
+                "Resume parsing failed: %s",
+                type(error).__name__
+            )
+
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Unable to read the resume. "
+                    "Please upload a valid PDF or DOCX file."
+                )
+            ) from error
+
+        # Reject documents without readable text
+        if not resume_text.strip():
+
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "No readable text was found. "
+                    "Please upload a text-based resume."
+                )
+            )
+
+        resume_sections = extract_sections(resume_text)
+
+        professional_skills = resume_sections.get(
+            "technical_skills",
+            []
         )
 
-    resume_text = extract_text_from_pdf(file_path)
+        skills = extract_skills(professional_skills)
 
-    resume_sections = extract_sections(resume_text)
-    technical_skills = resume_sections.get("technical_skills", [])
-
-    skills = extract_skills(technical_skills)
-
-    
-
-    parsed_data = {
-        "sections": resume_sections,
-        "skills": skills
-    }
-    resume_record = Resume(
-        original_filename=resume.filename,
-        stored_filename=unique_filename,
-        file_path=file_path,
-        user_id=current_user.id,
-        extracted_text=resume_text,
-        parsed_data=parsed_data
-    )
-    
-
-    db.add(resume_record)
-    db.commit()
-    db.refresh(resume_record)
-    
-    
-    return {
-            "message": "Resume uploaded successfully",
-            "resume_id": resume_record.id,
-            "filename": resume_record.original_filename,
-            "stored_filename": resume_record.stored_filename
+        parsed_data = {
+            "sections": resume_sections,
+            "skills": skills
         }
+
+        resume_record = Resume(
+            original_filename=original_filename,
+            stored_filename=unique_filename,
+            file_path=file_path,
+            user_id=current_user.id,
+            extracted_text=resume_text,
+            parsed_data=parsed_data
+        )
+
+        db.add(resume_record)
+        db.flush()
+
+        resume_id = resume_record.id
+
+        db.commit()
+
+        saved_successfully = True
+
+        return {
+            "message": "Resume uploaded successfully",
+            "resume_id": resume_id,
+            "filename": original_filename,
+            "stored_filename": unique_filename
+        }
+
+    except HTTPException:
+
+        db.rollback()
+        raise
+
+    except Exception:
+
+        db.rollback()
+        raise
+
+    finally:
+
+        # Remove files from unsuccessful uploads
+        if file_created and not saved_successfully:
+
+            try:
+                os.remove(file_path)
+
+            except FileNotFoundError:
+                pass
+
+            except OSError:
+                logger.warning(
+                    "Unable to clean up failed resume upload."
+                )
 
 
 
