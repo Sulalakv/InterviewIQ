@@ -4,8 +4,8 @@ from backend.app.services.analysis.job_matcher import (
     JobMatchAnalyzer
 )
 
-from backend.app.services.analysis.llm_job_client import (
-    LLMJobClient
+from backend.app.services.analysis.rag_job_client import (
+    RAGJobClient
 )
 
 
@@ -13,7 +13,7 @@ class AIJobMatchAnalyzer(JobMatchAnalyzer):
 
     def __init__(self):
 
-        self.ai_client = LLMJobClient()
+        self.ai_client = RAGJobClient()
 
     def match(
         self,

@@ -276,8 +276,25 @@ Assess the candidate's evidence against the target job.
             num_predict=1500
         )
 
-        try:
+        return self.format_assessment_result(
+            raw_result,
+            job_description,
+            evidence
+        )
 
+    def format_assessment_result(
+        self,
+        raw_result: dict,
+        job_description: str,
+        evidence: list[dict]
+    ) -> dict:
+
+        evidence_lookup = {
+            item["id"]: item
+            for item in evidence
+        }
+
+        try:
             validated = JobAssessmentResponse.model_validate(
                 raw_result
             )
