@@ -1,4 +1,5 @@
 from fastapi import FastAPI
+from backend.app.api.interview import router as interview_router
 from backend.app.api.users import router as users_router
 from backend.app.api.resume import router as resume_router
 from backend.app.api.job import router as job_router
@@ -26,6 +27,7 @@ app.include_router(users_router)
 app.include_router(resume_router)
 app.include_router(job_router)
 app.include_router(dashboard_router)
+app.include_router(interview_router)
 
 @app.get("/")
 def root():

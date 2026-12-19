@@ -450,35 +450,105 @@ Return only valid JSON matching the supplied schema.
 
             return assessment
 
-        normalized_skill = self.normalize(
-            requirement["requirement"]
-        )
+        skill = requirement["requirement"]
 
-        direct_evidence = [
+        normalized_skill = self.normalize(skill)
+
+        sources = requirement["retrieved_evidence"]
+
+        exact_skill_evidence = [
             item
-            for item in requirement["retrieved_evidence"]
+            for item in sources
             if item["section"] == "skills"
             and self.normalize(item["text"])
             == normalized_skill
         ]
 
-        if not direct_evidence:
+        # An exact, explicitly listed skill supports
+        # a basic named-skill requirement.
+        if exact_skill_evidence:
+
+            assessment["status"] = "matched"
+
+            assessment["evidence_ids"] = [
+                item["id"]
+                for item in exact_skill_evidence
+            ]
+
+            assessment["explanation"] = (
+                f"The resume explicitly lists {skill} "
+                "as a skill. This supports the stated "
+                "skill requirement, although practical "
+                "proficiency has not been independently "
+                "verified."
+            )
 
             return assessment
 
-        assessment["status"] = "matched"
+        # Check for an explicit mention of the named skill.
+        # Escape special characters in names such as
+        # C++, C# and React.js.
+        pattern = (
+            r"(?<![\w+#])"
+            + re.escape(normalized_skill)
+            + r"(?![\w+#])"
+        )
 
-        assessment["evidence_ids"] = [
-            item["id"]
-            for item in direct_evidence
+        relevant_sources = [
+            item
+            for item in sources
+            if re.search(
+                pattern,
+                self.normalize(item["text"])
+            )
         ]
 
+        relevant_ids = {
+            item["id"]
+            for item in relevant_sources
+        }
+
+        supported_ids = [
+            evidence_id
+            for evidence_id in assessment["evidence_ids"]
+            if evidence_id in relevant_ids
+        ]
+
+        # Related evidence alone must not establish
+        # knowledge of a different named skill.
+        if (
+            not supported_ids
+            or assessment["status"] == "unconfirmed"
+        ):
+
+            assessment["status"] = "unconfirmed"
+
+            assessment["evidence_ids"] = []
+
+            assessment["explanation"] = (
+                f"The retrieved resume evidence does not "
+                f"establish the stated {skill} requirement. "
+                "Related skills or work experience do not "
+                "necessarily establish this competency. "
+                "Candidate confirmation is required."
+            )
+
+            assessment["preparation_topic"] = (
+                f"Review {skill} fundamentals and "
+                "practice a relevant job scenario."
+            )
+
+            return assessment
+
+        # Remove citations that do not explicitly
+        # mention the named skill.
+        assessment["evidence_ids"] = supported_ids
+
         assessment["explanation"] = (
-            f"The resume explicitly lists "
-            f"{requirement['requirement']} as a skill. "
-            "This supports the stated skill requirement, "
-            "although practical proficiency has not "
-            "been independently verified."
+            f"The cited resume evidence explicitly "
+            f"mentions {skill}. The assessment is based "
+            "on the candidate's stated experience or "
+            "skills, not independently verified proficiency."
         )
 
         return assessment

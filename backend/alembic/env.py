@@ -13,6 +13,7 @@ from sqlalchemy import pool
 from backend.app.models.resume_analysis import ResumeAnalysis
 from backend.app.models.job import Job
 from backend.app.models.job_match import JobMatch
+from backend.app.models.interview_session import InterviewSession
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

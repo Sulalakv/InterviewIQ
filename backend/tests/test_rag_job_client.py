@@ -261,6 +261,42 @@ Preferred skill: SAP.
             2
         )
 
+    def test_related_skill_does_not_prove_different_skill(self):
+
+        requirement = {
+            "requirement": "Docker",
+            "kind": "skill",
+            "source_type": "explicit_skill_list",
+            "retrieved_evidence": [
+                {
+                    "id": "E1",
+                    "section": "projects",
+                    "text": "Developed FastAPI applications."
+                }
+            ]
+        }
+
+        assessment = {
+            "status": "matched",
+            "evidence_ids": ["E1"],
+            "explanation": "Candidate has Docker experience.",
+            "preparation_topic": "Practice Docker."
+        }
+
+        result = self.client.validate_direct_skill_evidence(
+            requirement,
+            assessment
+        )
+
+        self.assertEqual(
+            result["status"],
+            "unconfirmed"
+        )
+
+        self.assertEqual(
+            result["evidence_ids"],
+            []
+        )
 
 if __name__ == "__main__":
 
