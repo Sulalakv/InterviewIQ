@@ -28,6 +28,15 @@ from backend.app.services.analysis.answer_evaluator import (
 from backend.app.services.analysis.ollama_client import (
     OllamaError
 )
+from copy import deepcopy
+
+from backend.app.services.analysis.preparation_planner import (
+    PreparationPlanner
+)
+
+from backend.app.services.analysis.preparation_activity_generator import (
+    PreparationActivityGenerator
+)
 
 
 router = APIRouter(
@@ -49,6 +58,31 @@ class InterviewAnswerRequest(BaseModel):
         "standard",
         "no_direct_experience"
     ] = "standard"
+
+class PreparationRoadmapRequest(BaseModel):
+
+    model_config = ConfigDict(
+        extra="forbid",
+        strict=True
+    )
+
+    days: int = Field(
+        ge=1,
+        le=30
+    )
+
+    minutes_per_day: int = Field(
+        ge=15,
+        le=480,
+        multiple_of=15
+    )
+
+    interview_id: int | None = Field(
+        default=None,
+        gt=0
+    )
+
+    include_ai_activities: bool = True
 
 def get_owned_match(
     db: Session,
@@ -395,4 +429,162 @@ def answer_interview_question(
         "evaluation": evaluation,
         "answered_at": answer_record["answered_at"],
         "answered_count": len(answers)
+    }
+
+
+# =========================================================
+# GENERATE PERSONALIZED PREPARATION ROADMAP
+# =========================================================
+
+@router.post("/matches/{match_id}/preparation-roadmap")
+def generate_preparation_roadmap(
+    match_id: int,
+    request: PreparationRoadmapRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+
+    user_id = current_user.id
+
+    try:
+
+        # Verify ownership of the job match.
+        match = get_owned_match(
+            db=db,
+            match_id=match_id,
+            user_id=user_id
+        )
+
+        analysis = deepcopy(
+            match.analysis_data
+        )
+
+        if (
+            not isinstance(analysis, dict)
+            or not analysis.get(
+                "requirement_assessments"
+            )
+        ):
+
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Evidence-based job analysis is "
+                    "required to generate a preparation "
+                    "roadmap. Please analyze the job "
+                    "match again."
+                )
+            )
+
+        question_data = None
+
+        answer_data = None
+
+        # Optionally use an existing interview session.
+        if request.interview_id is not None:
+
+            interview = get_owned_interview(
+                db=db,
+                interview_id=request.interview_id,
+                user_id=user_id
+            )
+
+            # Prevent feedback from an unrelated
+            # job match being used in the roadmap.
+            if interview.match_id != match_id:
+
+                raise HTTPException(
+                    status_code=404,
+                    detail=(
+                        "Interview session not found "
+                        "for this job match."
+                    )
+                )
+
+            question_data = deepcopy(
+                interview.question_data
+            )
+
+            answer_data = deepcopy(
+                interview.answer_data or {}
+            )
+
+        # Release the read-only database transaction
+        # before potentially slow AI inference.
+        db.rollback()
+
+    except HTTPException:
+
+        db.rollback()
+        raise
+
+    except SQLAlchemyError as error:
+
+        db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "Unable to retrieve preparation data."
+            )
+        ) from error
+
+    # -----------------------------------------------------
+    # Generate deterministic preparation schedule
+    # -----------------------------------------------------
+
+    try:
+
+        planner = PreparationPlanner()
+
+        roadmap = planner.generate_plan(
+            analysis=analysis,
+            days=request.days,
+            minutes_per_day=request.minutes_per_day,
+            question_data=question_data,
+            answer_data=answer_data
+        )
+
+    except ValueError as error:
+
+        raise HTTPException(
+            status_code=422,
+            detail=str(error)
+        ) from error
+
+    # -----------------------------------------------------
+    # Optionally enrich the schedule using the local LLM
+    # -----------------------------------------------------
+
+    if request.include_ai_activities:
+
+        activity_generator = (
+            PreparationActivityGenerator()
+        )
+
+        roadmap = activity_generator.enrich_plan(
+            roadmap
+        )
+
+    else:
+
+        roadmap["activity_generation"] = {
+            "status": "not_requested",
+            "model": None,
+            "enriched_topic_count": 0,
+            "fallback_topics": [],
+            "warnings": []
+        }
+
+    # -----------------------------------------------------
+    # Return personalized preparation roadmap
+    # -----------------------------------------------------
+
+    return {
+        "message": (
+            "Preparation roadmap generated successfully"
+        ),
+        "match_id": match_id,
+        "interview_id": request.interview_id,
+        "roadmap": roadmap
     }
