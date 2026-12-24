@@ -1,47 +1,29 @@
-import {
-  BrowserRouter,
-  Routes,
-  Route,
-  Navigate,
-} from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 
 import Login from "./pages/Login";
+import Register from "./pages/Register";
 import Dashboard from "./pages/Dashboard";
 import Resumes from "./pages/Resumes";
 import Analysis from "./pages/Analysis";
 import Jobs from "./pages/Jobs";
 import JobMatch from "./pages/JobMatch";
 import JobMatches from "./pages/JobMatches";
-import Register from "./pages/Register";
+import Interviews from "./pages/Interviews";
+import InterviewSession from "./pages/InterviewSession";
+import PreparationRoadmap from "./pages/PreparationRoadmap";
+import Profile from "./pages/Profile";
 
 import ProtectedRoute from "./components/ProtectedRoute";
-
 
 function App() {
   return (
     <BrowserRouter>
-
       <Routes>
+        {/* Public routes */}
+        <Route path="/login" element={<Login />} />
+        <Route path="/register" element={<Register />} />
 
-        {/* =================================================
-            PUBLIC ROUTES
-            ================================================= */}
-
-        <Route
-          path="/login"
-          element={<Login />}
-        />
-
-        <Route
-          path="/register"
-          element={<Register />}
-        />
-
-
-        {/* =================================================
-            PROTECTED ROUTES
-            ================================================= */}
-
+        {/* Protected routes */}
         <Route
           path="/dashboard"
           element={
@@ -79,6 +61,15 @@ function App() {
         />
 
         <Route
+          path="/job-matches"
+          element={
+            <ProtectedRoute>
+              <JobMatches />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
           path="/job-matches/:matchId"
           element={
             <ProtectedRoute>
@@ -88,31 +79,45 @@ function App() {
         />
 
         <Route
-          path="/job-matches"
+          path="/interviews"
           element={
             <ProtectedRoute>
-              <JobMatches />
+              <Interviews />
             </ProtectedRoute>
           }
         />
 
-
-        {/* =================================================
-            DEFAULT ROUTE
-            ================================================= */}
-
         <Route
-          path="/"
+          path="/interviews/:interviewId"
           element={
-            <Navigate
-              to="/login"
-              replace
-            />
+            <ProtectedRoute>
+              <InterviewSession />
+            </ProtectedRoute>
           }
         />
 
-      </Routes>
+        <Route
+          path="/roadmap"
+          element={
+            <ProtectedRoute>
+              <PreparationRoadmap />
+            </ProtectedRoute>
+          }
+        />
 
+        <Route
+          path="/profile"
+          element={
+            <ProtectedRoute>
+              <Profile />
+            </ProtectedRoute>
+          }
+        />
+
+        {/* Default & fallback */}
+        <Route path="/" element={<Navigate to="/login" replace />} />
+        <Route path="*" element={<Navigate to="/dashboard" replace />} />
+      </Routes>
     </BrowserRouter>
   );
 }

@@ -1,8 +1,11 @@
-
 import axios from "axios";
+
+export const DEFAULT_TIMEOUT_MS = 30000;
+export const AI_TIMEOUT_MS = 300000;
 
 const api = axios.create({
   baseURL: "http://127.0.0.1:8000",
+  timeout: DEFAULT_TIMEOUT_MS,
 });
 
 // Request interceptor
@@ -28,7 +31,6 @@ api.interceptors.response.use(
   },
   (error) => {
     const requestUrl = error.config?.url || "";
-
     const isLoginRequest = requestUrl === "/users/login";
 
     if (error.response?.status === 401 && !isLoginRequest) {
