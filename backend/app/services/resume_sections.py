@@ -1,4 +1,3 @@
-
 import re
 
 
@@ -96,6 +95,7 @@ SECTION_HEADINGS = {
     "PROJECTS": "projects",
     "PERSONAL PROJECTS": "projects",
     "ACADEMIC PROJECTS": "projects",
+    "ACADEMIC PROJECT": "projects",
     "TECHNICAL PROJECTS": "projects",
     "PROFESSIONAL PROJECTS": "projects",
     "RESEARCH PROJECTS": "projects",
@@ -119,6 +119,8 @@ SECTION_HEADINGS = {
     "LICENSES": "certifications",
     "LICENCES": "certifications",
     "LICENSES AND CERTIFICATIONS": "certifications",
+    "REGISTRATION AND CERTIFICATIONS": "certifications",
+    "REGISTRATIONS AND CERTIFICATIONS": "certifications",
 
     # ==========================================
     # ACHIEVEMENTS
@@ -151,6 +153,7 @@ SECTION_HEADINGS = {
     "LANGUAGES KNOWN": "languages",
     "LANGUAGE PROFICIENCY": "languages",
     "INTERESTS": "interests",
+    "AREAS OF INTEREST": "interests",
     "HOBBIES": "interests",
     "HOBBIES AND INTERESTS": "interests",
     "CONTACT INFORMATION": "contact",
@@ -183,10 +186,41 @@ def normalize_heading(line: str) -> str:
     return line.upper()
 
 
+# Mixed education/credential sections are routed using the original text.
+# Only exact, recognized heading pairs activate mixed-section parsing.
+def combined_education_section(heading: str) -> str | None:
+    parts = heading.split(" AND ")
+    if len(parts) != 2:
+        return None
+    categories = [SECTION_HEADINGS.get(part) for part in parts]
+    if set(categories) == {"education", "certifications"}:
+        return categories[0]
+    return None
+
+
+DEGREE_START = re.compile(
+    r"^(?:bachelor(?:['’]s| of)\b|master(?:['’]s| of)\b|"
+    r"doctor(?:ate| of)\b|diploma\b|"
+    r"(?:ph\.?\s*d|m\.?\s*a|b\.?\s*a|m\.?\s*sc|b\.?\s*sc|"
+    r"m\.?\s*c\.?\s*a|b\.?\s*c\.?\s*a|m\.?\s*b\.?\s*a|"
+    r"b\.?\s*b\.?\s*a|m\.?\s*tech|b\.?\s*tech|"
+    r"m\.?\s*com|b\.?\s*com|b\.?\s*ed|m\.?\s*ed)\b)",
+    re.IGNORECASE
+)
+
+CREDENTIAL_START = re.compile(
+    r"^(?:certificate (?:of|in)\b|certified\b|"
+    r"certification (?:in|of)\b|"
+    r"(?:professional |registered )?(?:licen[cs]e|registration)\s*[:–—-])",
+    re.IGNORECASE
+)
+
+
 def extract_sections(text: str) -> dict[str, list[str]]:
 
     sections = {}
     current_section = None
+    mixed_education = False
 
     for line in text.splitlines():
 
@@ -197,18 +231,47 @@ def extract_sections(text: str) -> dict[str, list[str]]:
 
         heading = normalize_heading(line)
 
-        # Identify recognized section headings
+        # Check a combined heading before its individual aliases.
+        mixed_start = combined_education_section(heading)
+        if mixed_start:
+            current_section = mixed_start
+            mixed_education = True
+            sections.setdefault(current_section, [])
+            continue
+
+        # Identify recognized section headings.
         if heading in SECTION_HEADINGS:
 
             current_section = SECTION_HEADINGS[heading]
-
+            mixed_education = False
             sections.setdefault(current_section, [])
-
             continue
+
+        if current_section in {"education", "certifications"}:
+            # Inline credential subheading, e.g. "Certifications: First Aid".
+            # A recognized label only is accepted, not arbitrary colon text.
+            prefix, separator, content = line.partition(":")
+            inline_section = SECTION_HEADINGS.get(normalize_heading(prefix))
+            if (
+                separator and content.strip()
+                and inline_section in {"education", "certifications"}
+            ):
+                current_section = inline_section
+                sections.setdefault(current_section, []).append(content.strip())
+                continue
+
+        if mixed_education:
+            # Keep continuation lines with the most recent clearly typed
+            # entry; never infer a credential from an arbitrary sentence.
+            entry = re.sub(r"^[•●▪◦‣\x7f\-–—]+\s*", "", line).strip()
+            if DEGREE_START.match(entry):
+                current_section = "education"
+            elif CREDENTIAL_START.match(entry):
+                current_section = "certifications"
 
         # Store content under its section
         if current_section:
-            sections[current_section].append(line)
+            sections.setdefault(current_section, []).append(line)
 
     return sections
 
