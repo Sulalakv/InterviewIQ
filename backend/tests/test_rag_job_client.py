@@ -2242,6 +2242,279 @@ Preferred skills:
 
 
 
+
+    def assess_with_mocked_verdicts(self, requirement, verdicts):
+        components = self.client.build_assessment_components(requirement)
+        self.assertEqual(len(components), len(verdicts))
+        self.ollama_client.generate_json.return_value = {"assessments": [{
+            "requirement_id": "R1",
+            "components": [
+                {"component_id": component["component_id"], "status": status,
+                 "evidence_ids": evidence_ids}
+                for component, (status, evidence_ids) in zip(components, verdicts)
+            ],
+            "explanation": "All requirements supported.",
+            "preparation_topic": "Practice."
+        }]}
+        return self.client.assess_batch([requirement])[0]
+
+    def test_long_named_tool_conjunction_cannot_bypass_guard(self):
+        requirement = self.make_requirement(
+            "The role requires strong proficiency in Microsoft Excel, Power BI, and SQL, "
+            "along with the ability to translate business requirements into meaningful analytical "
+            "insights and communicate findings effectively to stakeholders and leadership teams.",
+            [
+                {"id": "E1", "section": "summary", "text": "Hands-on experience with SQL."},
+                {"id": "E2", "section": "experience", "text": "Created visualizations and extracted insights."}
+            ], kind="skill"
+        )
+        result = self.assess_with_mocked_verdicts(requirement, [("matched", ["E1", "E2"])])
+        self.assertEqual(result["status"], "partial")
+        self.assertIn("Microsoft Excel", result["explanation"])
+        self.assertIn("Power BI", result["explanation"])
+        self.assertNotIn("All requirements supported", result["explanation"])
+
+    def test_named_tool_conjunction_keeps_supported_components(self):
+        requirement = self.make_requirement(
+            "Strong proficiency in Python, SQL, and Docker.",
+            [{"id": "E1", "section": "experience", "text": "Built projects using Python and SQL."}],
+            kind="skill"
+        )
+        result = self.assess_with_mocked_verdicts(requirement, [("matched", ["E1"])] * 3)
+        self.assertEqual(result["status"], "partial")
+        self.assertIn("Docker: not confirmed", result["explanation"])
+
+    def test_named_tool_conjunction_full_support_preserved(self):
+        requirement = self.make_requirement(
+            "Strong proficiency in Python, SQL, and Docker.",
+            [{"id": "E1", "section": "experience", "text": "Built projects using Python, SQL and Docker."}],
+            kind="skill"
+        )
+        result = self.assess_with_mocked_verdicts(requirement, [("matched", ["E1"])] * 3)
+        self.assertEqual(result["status"], "matched")
+
+    def test_named_tool_with_purpose_is_not_proven_by_related_work(self):
+        requirement = self.make_requirement(
+            "Working knowledge of Power BI for dashboard development, data visualization, and reporting.",
+            [{"id": "E1", "section": "projects", "text": "Built a dashboard using Python and Flask."},
+             {"id": "E2", "section": "experience", "text": "Created data visualizations."}],
+            kind="skill"
+        )
+        result = self.assess_with_mocked_verdicts(
+            requirement, [("matched", ["E1"]), ("matched", ["E2"]), ("unconfirmed", [])]
+        )
+        self.assertEqual(result["status"], "partial")
+        self.assertIn("Working knowledge of Power BI for dashboard development: not confirmed", result["explanation"])
+        self.assertEqual(result["evidence_ids"], ["E2"])
+
+    def test_named_tool_with_purpose_positive_evidence(self):
+        requirement = self.make_requirement(
+            "Working knowledge of Power BI for dashboard development.",
+            [{"id": "E1", "section": "experience", "text": "Built Power BI dashboards."}],
+            kind="skill"
+        )
+        result = self.assess_with_mocked_verdicts(requirement, [("matched", ["E1"])])
+        self.assertEqual(result["status"], "matched")
+
+    def test_named_examples_and_alternatives_not_mandatory_lists(self):
+        for text in (
+            "Knowledge of Python or Java.",
+            "Familiarity with software such as Excel and Power BI.",
+            "Basic knowledge of recruitment and HR operations."
+        ):
+            with self.subTest(text=text):
+                requirement = self.make_requirement(text, [], kind="skill")
+                self.assertEqual(self.client.explicit_named_constraints(requirement), [])
+
+    def test_nominal_automation_requires_requested_activity(self):
+        requirement = self.make_requirement(
+            "Experience in data modeling, reporting automation, and data quality management.",
+            [{"id": "E1", "section": "experience", "text": "Performed predictive modeling and preprocessing."},
+             {"id": "E2", "section": "experience", "text": "Created visualizations and reports manually."}],
+            kind="experience"
+        )
+        result = self.assess_with_mocked_verdicts(requirement, [("matched", ["E1", "E2"])] * 3)
+        self.assertEqual(result["status"], "partial")
+        self.assertIn("reporting automation: not confirmed", result["explanation"])
+
+    def test_automation_object_and_action_must_be_linked(self):
+        examples = [
+            ("Automated monthly reports.", True),
+            ("Implemented reporting automation for management.", True),
+            ("Automated backup jobs; created reports manually.", False),
+            ("Automated database backups for monthly reports.", False),
+            ("Implemented automation of recurring reports.", True),
+            ("Created reports and automated database backups.", False),
+            ("The supervisor automated reports.", False),
+            ("Planned reporting automation for the next quarter.", False),
+        ]
+        for text, expected in examples:
+            with self.subTest(text=text):
+                requirement = self.make_requirement(
+                    "Experience in reporting automation.",
+                    [{"id": "E1", "section": "experience", "text": text}],
+                    kind="experience"
+                )
+                result = self.assess_with_mocked_verdicts(requirement, [("matched", ["E1"])])
+                self.assertEqual(result["status"], "matched" if expected else "unconfirmed")
+
+    def test_automation_guard_generalizes_to_other_objects(self):
+        for text, expected in [
+            ("Automated invoice processing.", "matched"),
+            ("Processed invoices manually.", "unconfirmed"),
+            ("Automated shipment tracking.", "unconfirmed")
+        ]:
+            with self.subTest(text=text):
+                requirement = self.make_requirement(
+                    "Experience in invoice processing automation.",
+                    [{"id": "E1", "section": "experience", "text": text}], kind="experience"
+                )
+                result = self.assess_with_mocked_verdicts(requirement, [("matched", ["E1"])])
+                self.assertEqual(result["status"], expected)
+
+    def test_unconfirmed_related_degree_recommends_eligibility_check(self):
+        requirement = self.make_requirement(
+            "Bachelor's degree in Supply Chain Management, Information Systems, "
+            "Business Administration, or a related discipline.",
+            [{"id": "E1", "section": "education", "text": "B.Sc. Mathematics"}],
+            kind="qualification"
+        )
+        result = self.assess_with_mocked_verdicts(requirement, [("unconfirmed", [])])
+        self.assertEqual(result["status"], "unconfirmed")
+        self.assertEqual(result["evidence_ids"], [])
+        self.assertIn("Confirm whether your stated qualification", result["preparation_topic"])
+        self.assertIn("employer", result["explanation"])
+
+
+    def test_scoped_extraction_cache_requires_identity_and_owner(self):
+        self.client._extraction_cache.clear()
+        self.addCleanup(self.client._extraction_cache.clear)
+        source = "The candidate must know Python."
+        self.ollama_client.num_ctx = 4096
+        self.ollama_client.generate_json.return_value = {
+            "decisions": [{"source_id": "S1", "kind": "skill", "priority": "required"}]
+        }
+
+        def client_for(scope, identity):
+            client = RAGJobClient(
+                ollama_client=self.ollama_client, retriever=self.retriever,
+                use_extraction_cache=True, cache_scope=scope
+            )
+            client._scoped_extraction_identity = identity
+            return client
+
+        identity = ("version", "a" * 64)
+        first = client_for((1, 10, 20), identity)
+        expected, _ = first.extract_requirements_with_recovery(source)
+        same_job = client_for((1, 11, 20), identity)
+        actual, _ = same_job.extract_requirements_with_recovery(source)
+        self.assertEqual(expected, actual)
+        self.assertTrue(same_job.extraction_reused)
+        self.assertEqual(self.ollama_client.generate_json.call_count, 1)
+
+        for scope, model_identity in (
+            ((2, 10, 20), identity),
+            ((1, 10, 21), identity),
+            ((1, 10, 20), ("version", "b" * 64)),
+            ((1, 10, 20), None)
+        ):
+            changed = client_for(scope, model_identity)
+            changed.extract_requirements_with_recovery(source)
+            self.assertFalse(changed.extraction_reused)
+        self.assertEqual(self.ollama_client.generate_json.call_count, 5)
+
+    def test_match_reports_numeric_stage_timings_without_changing_score(self):
+        # Explicit lists and a mocked context keep the scoring and
+        # observability test independent of an installed local model.
+        self.retriever.retrieve.return_value = [{
+            "query": "Python. Python",
+            "matches": [{"id": "E1", "section": "skills", "text": "Python",
+                         "similarity": 0.9}]
+        }]
+        self.ollama_client.generate_json.return_value = {"assessments": [
+            component_response("R1", "matched", ["E1"], "Supported.", "Practice.")
+        ]}
+        result = self.client.match_job(
+            {"skills": ["Python"], "sections": {}}, "Required skills: Python."
+        )
+        self.assertEqual(result["match_score"], 100)
+        self.assertEqual(result["requirement_assessments"][0]["evidence_ids"], ["E1"])
+        metrics = result["performance"]
+        for stage in ("setup", "extraction", "retrieval", "assessment", "format", "total"):
+            self.assertGreaterEqual(metrics[stage + "_seconds"], 0)
+        self.assertFalse(metrics["extraction_reused"])
+
+
+    def test_scoped_repeated_match_reuses_only_inputs_not_assessment(self):
+        import json
+        from backend.app.services.analysis.embedding_client import EmbeddingClient
+        from backend.app.services.analysis.evidence_retriever import EvidenceRetriever
+        EmbeddingClient._cache.clear()
+        self.client._extraction_cache.clear()
+        self.addCleanup(EmbeddingClient._cache.clear)
+        self.addCleanup(self.client._extraction_cache.clear)
+        self.ollama_client.num_ctx = 4096
+        embed_calls = []
+        assessment_prompts = []
+        extraction_calls = []
+
+        def open_request(request, **kwargs):
+            if request.full_url.endswith("/api/version"):
+                result = {"version": "0.14.0"}
+            elif request.full_url.endswith("/api/tags"):
+                result = {"models": [
+                    {"name": "nomic-embed-text:v1.5", "digest": "a" * 64},
+                    {"name": "qwen3:4b", "digest": "b" * 64}
+                ]}
+            else:
+                payload = json.loads(request.data.decode())
+                embed_calls.append(payload)
+                result = {"embeddings": [[1.0, 2.0, 3.0] for _ in payload["input"]]}
+            response = Mock()
+            response.read.return_value = json.dumps(result).encode()
+            response.__enter__ = lambda _: response
+            response.__exit__ = lambda *_: False
+            return response
+
+        def generate(**kwargs):
+            payload = json.loads(kwargs["user_prompt"])
+            if "source_id" in payload[0]:
+                extraction_calls.append(payload)
+                return {"decisions": [
+                    {"source_id": item["source_id"], "kind": "skill", "priority": "required"}
+                    for item in payload
+                ]}
+            assessment_prompts.append(kwargs["user_prompt"])
+            return {"assessments": [
+                component_response("R1", "matched", ["E1"], "Supported.", "Practice.")
+            ]}
+
+        self.ollama_client.generate_json.side_effect = generate
+        results = []
+        for _ in range(2):
+            embedding = EmbeddingClient(expected_dimensions=3)
+            embedding._opener = Mock()
+            embedding._opener.open.side_effect = open_request
+            client = RAGJobClient(
+                ollama_client=self.ollama_client,
+                retriever=EvidenceRetriever(embedding_client=embedding),
+                use_extraction_cache=True, cache_scope=(1, 10, 20)
+            )
+            results.append(client.match_job({"skills": ["Python"], "sections": {}},
+                                            "The candidate must know Python."))
+        first, second = results
+        self.assertEqual(first["match_score"], second["match_score"])
+        self.assertEqual(first["retrieval"], second["retrieval"])
+        self.assertEqual(first["requirement_assessments"], second["requirement_assessments"])
+        self.assertEqual(len(embed_calls), 2)
+        self.assertEqual(len(extraction_calls), 1)
+        self.assertEqual(len(assessment_prompts), 2)
+        self.assertEqual(assessment_prompts[0], assessment_prompts[1])
+        self.assertTrue(second["performance"]["extraction_reused"])
+        self.assertEqual(second["performance"]["embedding_cache"]["document_hits"], 1)
+        self.assertEqual(second["performance"]["embedding_cache"]["query_hits"], 1)
+
+
 if __name__ == "__main__":
 
     unittest.main()

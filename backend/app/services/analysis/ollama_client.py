@@ -1,7 +1,29 @@
 import json
+import logging
+from time import perf_counter
 
 from urllib.request import Request, build_opener, ProxyHandler
 from urllib.error import HTTPError, URLError
+
+
+def log_ai_timing(endpoint, started, result):
+    """Log numeric timings only; never include prompts or resume contents."""
+    timings = {"wall_seconds": round(perf_counter() - started, 3)}
+    if isinstance(result, dict):
+        for key in ("total_duration", "load_duration", "prompt_eval_duration",
+                    "eval_duration"):
+            value = result.get(key)
+            if type(value) is int and 0 <= value <= 10**16:
+                timings[key + "_seconds"] = round(value / 1_000_000_000, 3)
+        for key in ("prompt_eval_count", "eval_count"):
+            value = result.get(key)
+            if type(value) is int and 0 <= value <= 10**9:
+                timings[key] = value
+    logging.getLogger("uvicorn.error").info(
+        "InterviewIQ Ollama timing endpoint=%s %s",
+        endpoint, json.dumps(timings, sort_keys=True)
+    )
+    return timings
 
 
 class OllamaError(RuntimeError):
@@ -70,6 +92,7 @@ class OllamaClient:
             method="POST"
         )
 
+        started = perf_counter()
         try:
 
             with self._opener.open(
@@ -101,6 +124,8 @@ class OllamaClient:
             raise OllamaError(
                 "Ollama returned an invalid API response."
             ) from error
+
+        log_ai_timing("chat", started, result)
 
         if not isinstance(result, dict):
 

@@ -11,9 +11,9 @@ from backend.app.services.analysis.rag_job_client import (
 
 class AIJobMatchAnalyzer(JobMatchAnalyzer):
 
-    def __init__(self):
+    def __init__(self, cache_scope=None):
 
-        self.ai_client = RAGJobClient()
+        self.ai_client = RAGJobClient(cache_scope=cache_scope)
 
     def match(
         self,

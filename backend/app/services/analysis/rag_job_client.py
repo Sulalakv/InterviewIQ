@@ -1,4 +1,6 @@
 import json
+import logging
+from time import perf_counter
 import copy
 import hashlib
 from collections import OrderedDict
@@ -129,7 +131,7 @@ class RAGJobClient(LLMJobClient):
     MAX_COMPONENTS = 4
     EXTRACTION_CACHE_LIMIT = 64
     MAX_REVIEW_COMPONENTS = 3
-    EXTRACTION_CACHE_VERSION = "rag-phase2d-r1"
+    EXTRACTION_CACHE_VERSION = "rag-phase2d-r2"
     _extraction_cache = OrderedDict()
     _extraction_cache_lock = RLock()
 
@@ -169,7 +171,8 @@ class RAGJobClient(LLMJobClient):
         self,
         ollama_client=None,
         retriever=None,
-        use_extraction_cache=None
+        use_extraction_cache=None,
+        cache_scope=None
     ):
 
         # Production instances share job-only decisions within this
@@ -179,6 +182,8 @@ class RAGJobClient(LLMJobClient):
             if use_extraction_cache is None
             else bool(use_extraction_cache)
         )
+        self.cache_scope = cache_scope
+        self._scoped_extraction_identity = None
         self.extraction_reused = False
         self.assessment_recovery_metrics = {
             "blank_sentinels_normalized": 0,
@@ -1024,12 +1029,21 @@ must appear once, no more and no less. Do not include extra fields.
         self.extraction_reused = False
         cache_key = None
 
-        if self.use_extraction_cache:
+        if self.use_extraction_cache and (
+            self.cache_scope is None or self._scoped_extraction_identity is not None
+        ):
             cache_key = (
                 self.EXTRACTION_CACHE_VERSION,
                 str(self.ollama_client.model),
                 hashlib.sha256(job_description.encode("utf-8")).hexdigest()
             )
+            if self.cache_scope is not None:
+                # Scope the production cache to the authenticated job owner.
+                # The unscoped path preserves existing benchmark fixtures.
+                cache_key += (
+                    "scoped", self.cache_scope[0], self.cache_scope[2],
+                    self._scoped_extraction_identity, self.ollama_client.num_ctx
+                )
 
             with self._extraction_cache_lock:
                 cached = self._extraction_cache.get(cache_key)
@@ -1297,6 +1311,62 @@ must appear once, no more and no less. Do not include extra fields.
             "full_names": self.equivalent_names(original)
         }
 
+    def explicit_named_constraints(self, requirement):
+        """Recognize required named-skill lists in clear proficiency clauses.
+
+        A lexical veto, not a proficiency detector: only recognized tool
+        identities in an affirmative conjunction are checked, never an
+        open-ended example list or an alternative.
+        """
+        if requirement.get("kind") != "skill":
+            return []
+        quote = requirement["job_quote"].strip()
+        prefix = re.match(
+            r"^(?:(?:the role|the candidate|the ideal candidate|candidates?) "
+            r"(?:requires?|must have|should have)\s+)?"
+            r"(?:(?:strong|good|working|basic|advanced|excellent|practical|"
+            r"demonstrated|hands-on)\s+)*"
+            r"(?:proficiency in|knowledge (?:of|in)|familiarity with|"
+            r"experience with|proficient in)\s+",
+            quote, re.I
+        )
+        if not prefix:
+            return []
+        targets_text = re.split(
+            r"\s*,?\s+(?:along with|with the ability|including|such as|"
+            r"for example|for|to|using)\b", quote[prefix.end():], maxsplit=1,
+            flags=re.I
+        )[0].strip(" .;,:")
+        if re.search(r"\b(?:or|either|not|without|optional|such as|"
+                     r"e\.g\.|one of)\b|[/&()]", targets_text, re.I):
+            return []
+        parts = [
+            part.strip(" .;:")
+            for part in re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+",
+                                 targets_text, flags=re.I)
+            if part.strip(" .;:")
+        ]
+        if not 1 <= len(parts) <= 8:
+            return []
+        targets = []
+        for part in parts:
+            normalized = self.normalize(part)
+            # Reuse audited name families. Outside those families require
+            # a clear standalone acronym or product-style word; generic
+            # phrases containing an acronym are not named tool identities.
+            known = any(normalized in family for family in self.NAME_ALIASES)
+            standalone = bool(
+                re.fullmatch(r"[A-Z][A-Z0-9]{1,12}", part)
+                or (re.fullmatch(r"[A-Za-z0-9.+#-]{2,40}", part)
+                    and self.looks_like_named_target(part))
+            )
+            if not known and not standalone:
+                return []
+            targets.append({
+                "display": part, "names": self.equivalent_names(part)
+            })
+        return targets
+
     def evidence_mentions_target(self, source, target):
         text = self.normalize(source["text"])
         if re.search(
@@ -1469,6 +1539,28 @@ must appear once, no more and no less. Do not include extra fields.
     def validate_degree_evidence(self, requirement, assessment):
         target = self.degree_target(requirement)
         if not target:
+            parsed = self.parse_degree_prefix(requirement["requirement"])
+            if (requirement.get("kind") == "qualification"
+                    and assessment["status"] == "unconfirmed"
+                    and parsed
+                    and re.search(r"\bor (?:a )?related (?:subject|field|discipline)\b",
+                                  parsed[2])
+                    and any(
+                        source["section"] == "education"
+                        and (candidate := self.parse_degree_prefix(source["text"]))
+                        and candidate[1] == parsed[1]
+                        for source in requirement["retrieved_evidence"]
+                    )):
+                assessment["explanation"] = (
+                    "The retrieved education includes a degree at the requested "
+                    "level, but acceptance under the employer's related-discipline "
+                    "alternative is not established. Confirm eligibility with "
+                    "the employer rather than assuming a new degree is required."
+                )
+                assessment["preparation_topic"] = (
+                    "Confirm whether your stated qualification meets the related-"
+                    "discipline requirement and prepare to explain its relevance."
+                )
             return assessment
         sources = requirement["retrieved_evidence"]
         direct = [item for item in sources if self.degree_source_matches(item, target)]
@@ -1815,7 +1907,64 @@ must appear once, no more and no less. Do not include extra fields.
         return assessment
 
 
+    def nominal_automation_source_matches(self, text, source):
+        """Anchor a clearly stated '[object] automation' activity.
+
+        None means the grammar is outside this narrow check. A true value
+        does not grant credit; it only permits semantic assessment of the
+        candidate's cited activity. No role-specific tool mapping is used.
+        """
+        value = self.normalize(text).strip(" .;:")
+        match = re.fullmatch(
+            r"(?:(?:experience (?:in|with)|ability to)\s+)?"
+            r"([a-z][a-z -]{1,65})\s+automation", value
+        )
+        if not match or re.search(r"\b(?:or|and|not|without|including)\b", match.group(1)):
+            return None
+        groups = []
+        for word in match.group(1).split():
+            if word in self.OBJECT_MODIFIERS:
+                continue
+            group = {word, word + "s"}
+            if word.endswith("ing") and len(word) > 5:
+                stem = word[:-3]
+                group.update({stem, stem + "s", stem + "es", stem + "e"})
+            elif word.endswith("s") and len(word) > 3:
+                group.add(word[:-1])
+            groups.append(group)
+        if not groups:
+            return None
+
+        for raw_clause in self.candidate_clauses(source["text"]):
+            for phrase in re.split(r"[,;]|\b(?:and|but|whereas|while)\b",
+                                   self.normalize(raw_clause)):
+                if re.search(r"\b(?:no|not|never|planned|learning|"
+                             r"observed|aspiring|intended)\b", phrase):
+                    continue
+                for action in re.finditer(r"\bautomat(?:e|es|ed|ing|ion)\b", phrase):
+                    following = re.sub(r"^\s+of\s+", " ", phrase[action.end():])
+                    following = re.split(
+                        r"\b(?:for|to|using|through|via|with|by)\b",
+                        following, maxsplit=1
+                    )[0]
+                    if self.contains_object_groups(following, groups):
+                        return True
+                    # Noun form: "reporting automation". The preceding
+                    # object must be inside the same local phrase, not a
+                    # purpose clause for a different activity.
+                    if action.group() == "automation":
+                        preceding = re.split(
+                            r"\b(?:for|to|using|through|via|with|by)\b",
+                            phrase[:action.start()]
+                        )[-1]
+                        if self.contains_object_groups(preceding, groups):
+                            return True
+        return False
+
     def activity_source_matches(self, text, source):
+        automation = self.nominal_automation_source_matches(text, source)
+        if automation is not None:
+            return automation
         groups = self.activity_object_groups(text)
         clauses = self.candidate_clauses(source["text"])
         if not clauses:
@@ -2106,6 +2255,8 @@ must appear once, no more and no less. Do not include extra fields.
         evaluations = {}
         adjusted = False
         context_adjusted = False
+        named_gaps = set()
+        named_constraints = self.explicit_named_constraints(requirement)
 
         for component in assessment.components:
             component_id = component.component_id
@@ -2156,6 +2307,26 @@ must appear once, no more and no less. Do not include extra fields.
                         status = "partial"
                         adjusted = True
 
+            # Compound components cannot bypass the named-target guard.
+            # Only veto missing explicit targets; never promote a mention.
+            if status != "unconfirmed" and named_constraints:
+                component_source = {"text": expected[component_id], "section": "job"}
+                relevant_targets = [
+                    target for target in named_constraints
+                    if self.evidence_mentions_target(component_source, target)
+                ]
+                missing_targets = [
+                    target for target in relevant_targets
+                    if not any(self.evidence_mentions_target(source_lookup[i], target)
+                               for i in ids)
+                ]
+                if missing_targets:
+                    named_gaps.update(target["display"] for target in missing_targets)
+                    if len(missing_targets) == len(relevant_targets):
+                        status, ids = "unconfirmed", []
+                    elif status == "matched":
+                        status = "partial"
+
             evaluations[component_id] = (status, ids)
 
         if seen != set(expected):
@@ -2178,7 +2349,8 @@ must appear once, no more and no less. Do not include extra fields.
             for evidence_id in ids
         ))
 
-        if len(expected) > 1 or adjusted or context_adjusted or requirement.get("_category_review_ids"):
+        if (len(expected) > 1 or adjusted or context_adjusted or named_gaps
+                or requirement.get("_category_review_ids")):
             labels = {
                 "matched": "supported",
                 "partial": "partly supported",
@@ -2195,7 +2367,7 @@ must appear once, no more and no less. Do not include extra fields.
                 )
             if context_adjusted:
                 explanation += (
-                    " Some citations lacked the requested activity object or "
+                    " Some citations lacked the requested action, activity object or "
                     "subject in the relevant excerpt. Related activity alone "
                     "does not establish the stated requirement."
                 )
@@ -2203,6 +2375,13 @@ must appear once, no more and no less. Do not include extra fields.
                 explanation += (
                     " A skills or qualification listing alone does not "
                     "establish performance of prior professional duties."
+                )
+            if named_gaps:
+                explanation += (
+                    " The cited evidence does not establish these named skills: "
+                    + ", ".join(sorted(named_gaps, key=str.casefold))
+                    + ". Experience with related tools or activities does not "
+                    "establish the requested tool."
                 )
         else:
             explanation = assessment.explanation
@@ -2212,6 +2391,13 @@ must appear once, no more and no less. Do not include extra fields.
             preparation_topic = (
                 "Practice explaining the specific stated activity and how "
                 "it relates to the job requirement."
+            )
+        elif named_gaps:
+            preparation_topic = (
+                "Confirm your knowledge of "
+                + ", ".join(sorted(named_gaps, key=str.casefold))
+                + "; practice the requested tools if needed, and explain "
+                "your supported experience without overstating it."
             )
         elif adjusted or context_adjusted:
             preparation_topic = (
@@ -2702,9 +2888,21 @@ the current requirement's retrieved evidence before returning.
                 "analysis input limit."
             )
 
+        started = perf_counter()
+        stage_started = started
+        timing = {}
+        embedding_client = self.retriever.embedding_client
+        self._scoped_extraction_identity = None
+        if self.cache_scope is not None:
+            embedding_client.begin_match(self.cache_scope)
+            self._scoped_extraction_identity = embedding_client.model_identity(
+                self.ollama_client.model
+            )
         evidence = self.build_retrieval_evidence(
             resume_data
         )
+        timing["setup_seconds"] = round(perf_counter() - stage_started, 3)
+        stage_started = perf_counter()
 
         # Stage 1: Identify and prioritize requirements.
         eligibility_information = self.eligibility_information(job_description)
@@ -2719,6 +2917,9 @@ the current requirement's retrieved evidence before returning.
                 identified_requirements
             )
         )
+
+        timing["extraction_seconds"] = round(perf_counter() - stage_started, 3)
+        stage_started = perf_counter()
 
         # Stage 2: Retrieve evidence for each requirement.
         queries = [
@@ -2780,6 +2981,9 @@ the current requirement's retrieved evidence before returning.
                 ]
             })
 
+        timing["retrieval_seconds"] = round(perf_counter() - stage_started, 3)
+        stage_started = perf_counter()
+
         # Stage 3: Assess in small batches to reduce
         # context pressure on the local model.
         assessments = []
@@ -2806,6 +3010,9 @@ the current requirement's retrieved evidence before returning.
             raise OllamaError(
                 "Incomplete assessment aggregation."
             )
+
+        timing["assessment_seconds"] = round(perf_counter() - stage_started, 3)
+        stage_started = perf_counter()
 
         # Stage 4: Reuse existing validation,
         # score calculation and response formatting.
@@ -2921,5 +3128,16 @@ the current requirement's retrieved evidence before returning.
             "top_k": self.TOP_K,
             "requirements": retrieval_details
         }
+
+        timing["format_seconds"] = round(perf_counter() - stage_started, 3)
+        timing["total_seconds"] = round(perf_counter() - started, 3)
+        cache_stats = getattr(embedding_client, "cache_stats", None)
+        timing["embedding_cache"] = dict(cache_stats) if isinstance(cache_stats, dict) else {}
+        timing["extraction_reused"] = self.extraction_reused
+        timing["assessment_recovery"] = dict(self.assessment_recovery_metrics)
+        result["performance"] = timing
+        logging.getLogger("uvicorn.error").info(
+            "InterviewIQ match timing %s", json.dumps(timing, sort_keys=True)
+        )
 
         return result

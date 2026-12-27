@@ -221,7 +221,11 @@ def match_resume_with_job(
 
     try:
 
-        analyzer = AIJobMatchAnalyzer()
+        # Both resources have already passed the authenticated ownership
+        # checks above. Cache resume and job input batches by owner/record.
+        analyzer = AIJobMatchAnalyzer(
+            cache_scope=(current_user.id, resume.id, job.id)
+        )
 
         result = analyzer.match(
             resume.parsed_data,

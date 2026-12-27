@@ -1,7 +1,7 @@
 import axios from "axios";
 
 export const DEFAULT_TIMEOUT_MS = 30000;
-export const AI_TIMEOUT_MS = 300000;
+export const AI_TIMEOUT_MS = 600000;
 
 const api = axios.create({
   baseURL: "http://127.0.0.1:8000",
