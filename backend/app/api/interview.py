@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -29,6 +29,10 @@ from backend.app.services.analysis.ollama_client import (
     OllamaError
 )
 from copy import deepcopy
+
+from backend.app.services.analysis.interview_history import (
+    list_owned_interview_summaries
+)
 
 from backend.app.services.analysis.preparation_planner import (
     PreparationPlanner
@@ -295,6 +299,35 @@ def create_interview(
 # =========================================================
 # RETRIEVE INTERVIEW SESSION
 # =========================================================
+
+@router.get("/interviews")
+def list_interviews(
+    match_id: int | None = Query(default=None, gt=0),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """List only the authenticated user's saved interview summaries."""
+    try:
+        return list_owned_interview_summaries(
+            db,
+            user_id=current_user.id,
+            interview_model=InterviewSession,
+            match_model=JobMatch,
+            job_model=Job,
+            resume_model=Resume,
+            match_id=match_id,
+            offset=offset,
+            limit=limit
+        )
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to load saved interviews."
+        ) from error
+
 
 @router.get("/interviews/{interview_id}")
 def get_interview(

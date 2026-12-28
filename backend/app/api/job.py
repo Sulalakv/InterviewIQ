@@ -126,7 +126,7 @@ def get_match(
 # GET SINGLE JOB
 # =========================================================
 
-@router.get("/{job_id}")
+@router.get("/{job_id:int}")
 def get_job(
     job_id: int,
     current_user: User = Depends(get_current_user),

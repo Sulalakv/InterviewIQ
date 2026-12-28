@@ -4,6 +4,7 @@ import { getJobs, getJobMatches } from "../api/job";
 import {
   createInterviewSession,
   getInterviewSession,
+  getInterviewHistory,
 } from "../api/interview";
 import AppLayout from "../components/AppLayout";
 import EmptyState from "../components/EmptyState";
@@ -11,13 +12,10 @@ import AiLoadingBanner from "../components/AiLoadingBanner";
 import {
   extractApiError,
   formatDate,
-  getRecentInterviewRefs,
-  saveRecentInterviewRef,
 } from "../utils/formatters";
 import {
   AlertCircleIcon,
   ArrowRightIcon,
-  InfoIcon,
   PlayCircleIcon,
   PlayIcon,
 } from "../components/Icons";
@@ -27,7 +25,6 @@ function Interviews() {
   const [searchParams] = useSearchParams();
   const initialMatchId = searchParams.get("matchId") || "";
 
-  const [currentUser, setCurrentUser] = useState(null);
   const [eligibleMatches, setEligibleMatches] = useState([]);
   const [selectedMatchId, setSelectedMatchId] = useState(initialMatchId);
   const [lookupId, setLookupId] = useState("");
@@ -36,6 +33,39 @@ function Interviews() {
   const [starting, setStarting] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
   const [error, setError] = useState("");
+  const [history, setHistory] = useState({ items: [], has_more: false });
+  const [historyOffset, setHistoryOffset] = useState(0);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState("");
+  const [historyRefresh, setHistoryRefresh] = useState(0);
+  const pageSize = 20;
+
+  useEffect(() => {
+    let active = true;
+    const loadHistory = async () => {
+      setHistoryLoading(true);
+      setHistoryError("");
+      try {
+        const result = await getInterviewHistory({
+          offset: historyOffset, limit: pageSize,
+        });
+        if (!active) return;
+        setHistory(result);
+        // A page may disappear if its sessions were deleted elsewhere.
+        if (result.items.length === 0 && historyOffset > 0) {
+          setHistoryOffset(Math.max(0, historyOffset - pageSize));
+        }
+      } catch (err) {
+        if (!active) return;
+        setHistory({ items: [], has_more: false });
+        setHistoryError(extractApiError(err, "Unable to load saved interviews."));
+      } finally {
+        if (active) setHistoryLoading(false);
+      }
+    };
+    loadHistory();
+    return () => { active = false; };
+  }, [historyOffset, historyRefresh]);
 
   useEffect(() => {
     const loadMatches = async () => {
@@ -66,9 +96,10 @@ function Interviews() {
           .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 
         setEligibleMatches(sorted);
-        if (!initialMatchId && sorted.length > 0) {
-          setSelectedMatchId(String(sorted[0].match_id));
-        }
+        setSelectedMatchId(
+          sorted.some((item) => String(item.match_id) === initialMatchId)
+            ? initialMatchId : (sorted[0] ? String(sorted[0].match_id) : "")
+        );
       } catch (err) {
         setError(extractApiError(err, "Unable to load eligible job matches."));
       } finally {
@@ -88,20 +119,6 @@ function Interviews() {
       setError("");
 
       const session = await createInterviewSession(Number(selectedMatchId));
-      const chosenMatch = eligibleMatches.find(
-        (m) => String(m.match_id) === String(selectedMatchId)
-      );
-
-      saveRecentInterviewRef(currentUser?.id, {
-        interview_id: session.interview_id,
-        match_id: session.match_id,
-        job_title: chosenMatch?.jobTitle || `Match #${session.match_id}`,
-        company: chosenMatch?.company || "",
-        total_questions: session.total_questions,
-        answered_count: session.answered_count,
-        created_at: session.created_at,
-      });
-
       navigate(`/interviews/${session.interview_id}`);
     } catch (err) {
       setError(
@@ -126,20 +143,6 @@ function Interviews() {
       setLookingUp(true);
       setError("");
       const session = await getInterviewSession(id);
-      const linkedMatch = eligibleMatches.find(
-        (m) => Number(m.match_id) === Number(session.match_id)
-      );
-
-      saveRecentInterviewRef(currentUser?.id, {
-        interview_id: session.interview_id,
-        match_id: session.match_id,
-        job_title: linkedMatch?.jobTitle || `Match #${session.match_id}`,
-        company: linkedMatch?.company || "",
-        total_questions: session.total_questions,
-        answered_count: session.answered_count,
-        created_at: session.created_at,
-      });
-
       navigate(`/interviews/${session.interview_id}`);
     } catch (err) {
       setError(extractApiError(err, "Unable to load that interview session."));
@@ -148,14 +151,11 @@ function Interviews() {
     }
   };
 
-  const recentRefs = currentUser ? getRecentInterviewRefs(currentUser.id) : [];
-
   return (
     <AppLayout
       breadcrumbs={[{ label: "Mock interviews" }]}
       title="Mock interviews"
       subtitle="Generate personalized interview questions from an evidence-based job match, answer them honestly, and receive structured AI coaching feedback."
-      onUserLoaded={setCurrentUser}
     >
       {error && (
         <div className="alert alert-error" role="alert">
@@ -278,77 +278,129 @@ function Interviews() {
               </button>
             </form>
 
-            <div className="alert alert-neutral" style={{ marginBottom: 0 }}>
-              <InfoIcon size={16} />
-              <div className="alert-content">
-                The backend does not yet provide an endpoint to list all saved
-                interview sessions. Sessions you create or open in this browser
-                are bookmarked below for convenience.
-              </div>
-            </div>
           </div>
         </section>
 
-        {/* Recent Browser-Known Sessions */}
         <section className="card stack-md">
           <div className="card-header" style={{ marginBottom: 0 }}>
             <div>
-              <h2 className="card-title">Recent sessions in this browser</h2>
+              <h2 className="card-title">Saved interviews</h2>
               <p className="card-description">
-                Locally bookmarked session IDs on this device (not a server-wide
-                history)
+                Resume your interview sessions from any signed-in device.
+                Practice averages cover scored answers only, not verified competency.
               </p>
             </div>
-            <span className="badge badge-neutral tabular-nums">
-              {recentRefs.length}
-            </span>
+            <button type="button" className="btn btn-secondary btn-sm"
+              disabled={historyLoading}
+              onClick={() => setHistoryRefresh((value) => value + 1)}>
+              Refresh
+            </button>
           </div>
 
-          {recentRefs.length === 0 ? (
-            <p className="field-hint">
-              No interview sessions have been started or opened in this browser
-              yet.
-            </p>
+          {historyLoading ? (
+            <div className="loading-state">
+              <div className="spinner" aria-hidden="true" />
+              <span>Loading saved interviews...</span>
+            </div>
+          ) : historyError ? (
+            <div className="alert alert-error" role="alert">
+              <AlertCircleIcon size={17} />
+              <div className="alert-content">{historyError}</div>
+            </div>
+          ) : history.items.length === 0 ? (
+            <EmptyState
+              icon={<PlayCircleIcon size={22} />}
+              title="No saved interviews yet"
+              description="Start a mock interview above to build your practice history."
+            />
           ) : (
             <div className="stack-sm">
-              {recentRefs.map((ref) => (
-                <div className="list-item list-item-white" key={ref.interview_id}>
-                  <div className="list-item-body">
-                    <div className="list-item-title">
-                      {ref.job_title || `Session #${ref.interview_id}`}
-                    </div>
-                    <div className="list-item-meta">
-                      <span>Session #{ref.interview_id}</span>
-                      {ref.match_id && <span>· Match #{ref.match_id}</span>}
-                      {ref.company && <span>· {ref.company}</span>}
-                      {typeof ref.answered_count === "number" &&
-                        typeof ref.total_questions === "number" && (
-                          <span>
-                            · {ref.answered_count}/{ref.total_questions} answered
+              {history.items.map((item) => {
+                const completed = item.status === "completed";
+                const progress = item.total_questions > 0
+                  ? Math.round(item.answered_count / item.total_questions * 100) : 0;
+                return (
+                  <div className="list-item list-item-white" key={item.interview_id}>
+                    <div className="list-item-body">
+                      <div className="row-wrap">
+                        <div className="list-item-title">
+                          {item.job_title || `Session #${item.interview_id}`}
+                        </div>
+                        <span className={`badge ${completed ? "badge-success" :
+                          item.status === "in_progress" ? "badge-info" : "badge-neutral"}`}>
+                          {completed ? "Completed" :
+                            item.status === "in_progress" ? "In progress" : "Not started"}
+                        </span>
+                      </div>
+                      <div className="list-item-meta">
+                        <span>Session #{item.interview_id}</span>
+                        <span>· Match #{item.match_id}</span>
+                        {item.company && <span>· {item.company}</span>}
+                        <span>· {formatDate(item.created_at)}</span>
+                      </div>
+                      {item.resume_filename && (
+                        <div className="field-hint" style={{ overflowWrap: "anywhere" }}>
+                          {item.resume_filename}
+                        </div>
+                      )}
+                      <div className="stack-sm" style={{ marginTop: 8 }}>
+                        <div className="row-wrap">
+                          <span className="field-hint tabular-nums">
+                            {item.answered_count}/{item.total_questions} answered
                           </span>
-                        )}
-                      <span>· {formatDate(ref.created_at)}</span>
+                          {item.average_practice_score !== null && (
+                            <span className="badge badge-neutral tabular-nums">
+                              Avg. practice: {item.average_practice_score}/100
+                              ({item.scored_answer_count} scored)
+                            </span>
+                          )}
+                          {item.clarification_count > 0 && (
+                            <span className="field-hint">
+                              {item.clarification_count} experience clarification(s)
+                            </span>
+                          )}
+                        </div>
+                        <div className="progress-track" role="progressbar"
+                          aria-label="Interview progress" aria-valuemin={0}
+                          aria-valuemax={100} aria-valuenow={progress}>
+                          <div className="progress-fill" style={{ width: `${progress}%` }} />
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                  <div className="list-item-actions">
-                    {ref.match_id && (
+                    <div className="list-item-actions">
                       <Link
-                        to={`/roadmap?matchId=${ref.match_id}&interviewId=${ref.interview_id}`}
+                        to={`/roadmap?matchId=${item.match_id}&interviewId=${item.interview_id}`}
                         className="btn btn-ghost btn-sm"
                       >
                         Build roadmap
                       </Link>
-                    )}
-                    <Link
-                      to={`/interviews/${ref.interview_id}`}
-                      className="btn btn-primary btn-sm"
-                    >
-                      Open
-                      <ArrowRightIcon size={14} />
-                    </Link>
+                      <Link to={`/interviews/${item.interview_id}`}
+                        className="btn btn-primary btn-sm">
+                        {completed ? "Review" : item.answered_count > 0 ? "Resume" : "Start"}
+                        <ArrowRightIcon size={14} />
+                      </Link>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
+            </div>
+          )}
+
+          {!historyLoading && !historyError && (historyOffset > 0 || history.has_more) && (
+            <div className="row-wrap" style={{ justifyContent: "space-between" }}>
+              <button type="button" className="btn btn-secondary btn-sm"
+                disabled={historyOffset === 0}
+                onClick={() => setHistoryOffset(Math.max(0, historyOffset - pageSize))}>
+                Previous
+              </button>
+              <span className="field-hint">
+                {historyOffset + 1}–{historyOffset + history.items.length}
+              </span>
+              <button type="button" className="btn btn-secondary btn-sm"
+                disabled={!history.has_more}
+                onClick={() => setHistoryOffset(history.next_offset)}>
+                Next
+              </button>
             </div>
           )}
         </section>

@@ -17,7 +17,6 @@ import {
   extractApiError,
   formatEnumLabel,
   MAX_ANSWER_CHARS,
-  saveRecentInterviewRef,
 } from "../utils/formatters";
 import {
   AlertCircleIcon,
@@ -35,7 +34,6 @@ function InterviewSession() {
   const [session, setSession] = useState(null);
   const [jobTitle, setJobTitle] = useState("");
   const [company, setCompany] = useState("");
-  const [currentUser, setCurrentUser] = useState(null);
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [draftAnswers, setDraftAnswers] = useState({});
@@ -52,10 +50,32 @@ function InterviewSession() {
 
     const fetchSession = async () => {
       try {
+        setLoading(true);
+        setSession(null);
+        setJobTitle("");
+        setCompany("");
+        setSubmitError("");
+        setShowHint({});
+        setDraftAnswers({});
+        setDraftModes({});
+        setActiveIndex(0);
         const data = await getInterviewSession(interviewId);
         if (!active) return;
         setError("");
         setSession(data);
+        const saved = data.answers || {};
+        const questionList = Array.isArray(data.questions) ? data.questions : [];
+        const firstUnanswered = questionList.findIndex((q) => !saved[q.question_id]);
+        setActiveIndex(firstUnanswered >= 0 ? firstUnanswered : 0);
+        setDraftAnswers(Object.fromEntries(questionList
+          .filter((q) => typeof saved[q.question_id]?.answer === "string")
+          .map((q) => [q.question_id, saved[q.question_id].answer])));
+        setDraftModes(Object.fromEntries(questionList
+          .filter((q) => saved[q.question_id]?.evaluation)
+          .map((q) => [q.question_id,
+            saved[q.question_id].evaluation.answer_mode === "no_direct_experience" ||
+            saved[q.question_id].evaluation.analysis_type === "interview_experience_clarification"
+              ? "no_direct_experience" : "standard"])));
 
         try {
           const matchData = await getJobMatch(data.match_id);
@@ -79,19 +99,6 @@ function InterviewSession() {
       active = false;
     };
   }, [interviewId]);
-
-  useEffect(() => {
-    if (!session || !currentUser?.id) return;
-    saveRecentInterviewRef(currentUser.id, {
-      interview_id: session.interview_id,
-      match_id: session.match_id,
-      job_title: jobTitle || `Match #${session.match_id}`,
-      company,
-      total_questions: session.total_questions,
-      answered_count: session.answered_count,
-      created_at: session.created_at,
-    });
-  }, [session, currentUser, jobTitle, company]);
 
   const questions = Array.isArray(session?.questions) ? session.questions : [];
   const answersMap = session?.answers || {};
@@ -152,15 +159,6 @@ function InterviewSession() {
       };
       setSession(nextSession);
 
-      saveRecentInterviewRef(currentUser?.id, {
-        interview_id: nextSession.interview_id,
-        match_id: nextSession.match_id,
-        job_title: jobTitle || `Match #${nextSession.match_id}`,
-        company,
-        total_questions: nextSession.total_questions,
-        answered_count: nextSession.answered_count,
-        created_at: nextSession.created_at,
-      });
     } catch (err) {
       setSubmitError(extractApiError(err, "Unable to evaluate your answer."));
     } finally {
@@ -182,7 +180,6 @@ function InterviewSession() {
             } · ${answeredCount} of ${totalQuestions} answered`
           : "Personalized interview practice"
       }
-      onUserLoaded={setCurrentUser}
       actions={
         session && (
           <>

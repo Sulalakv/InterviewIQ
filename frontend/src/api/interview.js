@@ -9,6 +9,15 @@ export const createInterviewSession = async (matchId) => {
   return response.data;
 };
 
+export const getInterviewHistory = async ({
+  matchId = null, offset = 0, limit = 20,
+} = {}) => {
+  const params = { offset, limit };
+  if (matchId !== null && matchId !== "") params.match_id = Number(matchId);
+  const response = await api.get("/jobs/interviews", { params });
+  return response.data;
+};
+
 export const getInterviewSession = async (interviewId) => {
   const response = await api.get(`/jobs/interviews/${interviewId}`);
   return response.data;

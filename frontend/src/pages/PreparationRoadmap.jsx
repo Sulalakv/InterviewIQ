@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { getJobs, getJobMatches } from "../api/job";
-import { generatePreparationRoadmap } from "../api/interview";
+import { generatePreparationRoadmap, getInterviewHistory } from "../api/interview";
 import AppLayout from "../components/AppLayout";
 import EmptyState from "../components/EmptyState";
 import AiLoadingBanner from "../components/AiLoadingBanner";
@@ -9,7 +9,6 @@ import RoadmapSchedule from "../components/RoadmapSchedule";
 import {
   extractApiError,
   getCachedRoadmap,
-  getRecentInterviewRefs,
   setCachedRoadmap,
 } from "../utils/formatters";
 import {
@@ -24,7 +23,6 @@ function PreparationRoadmap() {
   const initialMatchId = searchParams.get("matchId") || "";
   const initialInterviewId = searchParams.get("interviewId") || "";
 
-  const [currentUser, setCurrentUser] = useState(null);
   const [matches, setMatches] = useState([]);
 
   const [matchId, setMatchId] = useState(initialMatchId);
@@ -37,8 +35,40 @@ function PreparationRoadmap() {
   const [loadingMatches, setLoadingMatches] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
+  const [history, setHistory] = useState(null);
+  const [historyOffset, setHistoryOffset] = useState(0);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const [historyRefresh, setHistoryRefresh] = useState(0);
+
+  const ownedMatch = matches.some((item) => String(item.match_id) === matchId);
 
   useEffect(() => {
+    if (!ownedMatch || !matchId) return;
+    let active = true;
+    const loadInterviews = async () => {
+      setHistoryLoading(true);
+      setHistoryError("");
+      try {
+        const data = await getInterviewHistory({
+          matchId, offset: historyOffset, limit: 50,
+        });
+        if (!active) return;
+        setHistory({ ...data, matchId });
+      } catch (err) {
+        if (!active) return;
+        setHistory(null);
+        setHistoryError(extractApiError(err, "Unable to load interviews for this match."));
+      } finally {
+        if (active) setHistoryLoading(false);
+      }
+    };
+    loadInterviews();
+    return () => { active = false; };
+  }, [ownedMatch, matchId, historyOffset, historyRefresh]);
+
+  useEffect(() => {
+    let active = true;
     const loadEligibleMatches = async () => {
       try {
         setLoadingMatches(true);
@@ -66,32 +96,51 @@ function PreparationRoadmap() {
           .flat()
           .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 
+        if (!active) return;
         setMatches(sorted);
-        const chosen =
-          initialMatchId || (sorted[0] ? String(sorted[0].match_id) : "");
+        const validInitialMatch = sorted.some(
+          (item) => String(item.match_id) === initialMatchId
+        );
+        const chosen = validInitialMatch
+          ? initialMatchId : (sorted[0] ? String(sorted[0].match_id) : "");
+        const linkedInterview = validInitialMatch && /^[1-9][0-9]*$/.test(initialInterviewId)
+          ? initialInterviewId : "";
         setMatchId(chosen);
+        setInterviewId(linkedInterview);
+        setHistory(null);
+        setHistoryOffset(0);
+        setRoadmapResult(null);
 
+        // Only read local cache after confirming that this match belongs
+        // to the signed-in account, and avoid showing another interview's plan.
         if (chosen) {
           const cached = getCachedRoadmap(chosen);
-          if (cached) {
+          if (cached && String(cached.match_id) === chosen &&
+              String(cached.interview_id ?? "") === linkedInterview) {
             setRoadmapResult(cached);
           }
         }
       } catch (err) {
-        setError(extractApiError(err, "Unable to load eligible job matches."));
+        if (active) setError(extractApiError(err, "Unable to load eligible job matches."));
       } finally {
-        setLoadingMatches(false);
+        if (active) setLoadingMatches(false);
       }
     };
 
     loadEligibleMatches();
-  }, [initialMatchId]);
+    return () => { active = false; };
+  }, [initialMatchId, initialInterviewId]);
 
   const handleSelectMatch = (nextMatchId) => {
     setMatchId(nextMatchId);
     setInterviewId("");
-    const cached = getCachedRoadmap(nextMatchId);
-    setRoadmapResult(cached || null);
+    setHistory(null);
+    setHistoryOffset(0);
+    setHistoryError("");
+    const cached = matches.some((item) => String(item.match_id) === nextMatchId)
+      ? getCachedRoadmap(nextMatchId) : null;
+    setRoadmapResult(cached && String(cached.match_id) === nextMatchId &&
+      cached.interview_id == null ? cached : null);
   };
 
   const handleGenerate = async (e) => {
@@ -101,7 +150,7 @@ function PreparationRoadmap() {
     const parsedDays = Number.parseInt(days, 10);
     const parsedMinutes = Number.parseInt(minutesPerDay, 10);
 
-    if (!matchId) {
+    if (!ownedMatch || !matchId) {
       setError("Please select an evidence-based job match.");
       return;
     }
@@ -153,18 +202,16 @@ function PreparationRoadmap() {
     }
   };
 
-  const knownInterviewsForMatch = currentUser
-    ? getRecentInterviewRefs(currentUser.id).filter(
-        (ref) => Number(ref.match_id) === Number(matchId)
-      )
-    : [];
+  const knownInterviewsForMatch = history?.matchId === matchId ? history.items : [];
+  const selectedInterviewLoaded = knownInterviewsForMatch.some(
+    (item) => String(item.interview_id) === interviewId
+  );
 
   return (
     <AppLayout
       breadcrumbs={[{ label: "Preparation roadmap" }]}
       title="Preparation roadmap"
       subtitle="Build a day-by-day study schedule weighted by requirement priority, resume evidence, and optional mock interview feedback."
-      onUserLoaded={setCurrentUser}
     >
       {error && (
         <div className="alert alert-error" role="alert">
@@ -242,35 +289,60 @@ function PreparationRoadmap() {
 
                 <div className="field">
                   <label htmlFor="roadmap-interview-id">
-                    Interview session ID (optional, for adaptive feedback)
+                    Interview feedback (optional)
                   </label>
-                  <input
+                  <select
                     id="roadmap-interview-id"
-                    className="input"
-                    type="number"
-                    min={1}
-                    step={1}
-                    placeholder="Leave empty or enter a session ID"
+                    className="select"
                     value={interviewId}
-                    onChange={(e) => setInterviewId(e.target.value)}
-                    disabled={generating}
-                  />
-                  {knownInterviewsForMatch.length > 0 && (
-                    <div className="row-wrap" style={{ marginTop: 4 }}>
-                      <span className="field-hint">Recent for this match:</span>
-                      {knownInterviewsForMatch.slice(0, 3).map((ref) => (
-                        <button
-                          key={ref.interview_id}
-                          type="button"
-                          className="btn btn-soft btn-sm"
-                          style={{ padding: "3px 9px", fontSize: 12 }}
-                          onClick={() =>
-                            setInterviewId(String(ref.interview_id))
-                          }
-                        >
-                          Use #{ref.interview_id}
-                        </button>
-                      ))}
+                    onChange={(e) => {
+                      setInterviewId(e.target.value);
+                      setRoadmapResult(null);
+                    }}
+                    disabled={generating || historyLoading}
+                  >
+                    <option value="">No interview feedback</option>
+                    {interviewId && !selectedInterviewLoaded && (
+                      <option value={interviewId}>
+                        Session #{interviewId} (selected; verified on generation)
+                      </option>
+                    )}
+                    {knownInterviewsForMatch.map((item) => (
+                      <option key={item.interview_id} value={item.interview_id}>
+                        Session #{item.interview_id} · {item.answered_count}/{item.total_questions} answered
+                        {item.status === "completed" ? " · Completed" : ""}
+                      </option>
+                    ))}
+                  </select>
+                  {historyLoading ? (
+                    <span className="field-hint">Loading saved interviews...</span>
+                  ) : historyError ? (
+                    <div className="row-wrap">
+                      <span className="field-hint" role="alert">{historyError}</span>
+                      <button type="button" className="btn btn-secondary btn-sm"
+                        disabled={generating}
+                        onClick={() => setHistoryRefresh((value) => value + 1)}>
+                        Retry
+                      </button>
+                    </div>
+                  ) : knownInterviewsForMatch.length === 0 && !interviewId ? (
+                    <span className="field-hint">
+                      No saved interview sessions for this match yet.
+                    </span>
+                  ) : null}
+                  {history?.matchId === matchId && !historyLoading &&
+                    (historyOffset > 0 || history.has_more) && (
+                    <div className="row-wrap">
+                      <button type="button" className="btn btn-secondary btn-sm"
+                        disabled={generating || historyOffset === 0}
+                        onClick={() => setHistoryOffset(Math.max(0, historyOffset - 50))}>
+                        Newer sessions
+                      </button>
+                      <button type="button" className="btn btn-secondary btn-sm"
+                        disabled={generating || !history.has_more}
+                        onClick={() => setHistoryOffset(history.next_offset)}>
+                        Older sessions
+                      </button>
                     </div>
                   )}
                 </div>
