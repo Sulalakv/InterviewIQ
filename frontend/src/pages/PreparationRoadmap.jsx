@@ -1,22 +1,23 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { getJobs, getJobMatches } from "../api/job";
-import { generatePreparationRoadmap, getInterviewHistory } from "../api/interview";
+import {
+  generatePreparationRoadmap, getInterviewHistory, getSavedRoadmaps,
+  getSavedRoadmap, saveStudySessionCompletion,
+} from "../api/interview";
 import AppLayout from "../components/AppLayout";
 import EmptyState from "../components/EmptyState";
 import AiLoadingBanner from "../components/AiLoadingBanner";
 import RoadmapSchedule from "../components/RoadmapSchedule";
-import {
-  extractApiError,
-  getCachedRoadmap,
-  setCachedRoadmap,
-} from "../utils/formatters";
+import { extractApiError } from "../utils/formatters";
 import {
   AlertCircleIcon,
   InfoIcon,
   RefreshIcon,
   RouteIcon,
 } from "../components/Icons";
+
+const SAVED_PAGE_SIZE = 20;
 
 function PreparationRoadmap() {
   const [searchParams] = useSearchParams();
@@ -40,6 +41,36 @@ function PreparationRoadmap() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const [historyRefresh, setHistoryRefresh] = useState(0);
+  const [savedPage, setSavedPage] = useState(null);
+  const [savedOffset, setSavedOffset] = useState(0);
+  const [savedRefresh, setSavedRefresh] = useState(0);
+  const [savedLoading, setSavedLoading] = useState(true);
+  const [savedError, setSavedError] = useState("");
+  const [openingId, setOpeningId] = useState(null);
+  const [updatingSession, setUpdatingSession] = useState(null);
+  const [progressError, setProgressError] = useState("");
+  const busy = generating || openingId !== null || updatingSession !== null;
+
+  useEffect(() => {
+    let active = true;
+    const loadSaved = async () => {
+      setSavedLoading(true);
+      setSavedError("");
+      try {
+        const data = await getSavedRoadmaps({ offset: savedOffset, limit: SAVED_PAGE_SIZE });
+        if (active) setSavedPage(data);
+      } catch (err) {
+        if (active) {
+          setSavedPage(null);
+          setSavedError(extractApiError(err, "Unable to load saved roadmaps."));
+        }
+      } finally {
+        if (active) setSavedLoading(false);
+      }
+    };
+    loadSaved();
+    return () => { active = false; };
+  }, [savedOffset, savedRefresh]);
 
   const ownedMatch = matches.some((item) => String(item.match_id) === matchId);
 
@@ -111,15 +142,8 @@ function PreparationRoadmap() {
         setHistoryOffset(0);
         setRoadmapResult(null);
 
-        // Only read local cache after confirming that this match belongs
-        // to the signed-in account, and avoid showing another interview's plan.
-        if (chosen) {
-          const cached = getCachedRoadmap(chosen);
-          if (cached && String(cached.match_id) === chosen &&
-              String(cached.interview_id ?? "") === linkedInterview) {
-            setRoadmapResult(cached);
-          }
-        }
+        // Previously cached drafts are not saved plans. Always load
+        // persistent plans through the authenticated server endpoints.
       } catch (err) {
         if (active) setError(extractApiError(err, "Unable to load eligible job matches."));
       } finally {
@@ -137,15 +161,13 @@ function PreparationRoadmap() {
     setHistory(null);
     setHistoryOffset(0);
     setHistoryError("");
-    const cached = matches.some((item) => String(item.match_id) === nextMatchId)
-      ? getCachedRoadmap(nextMatchId) : null;
-    setRoadmapResult(cached && String(cached.match_id) === nextMatchId &&
-      cached.interview_id == null ? cached : null);
+    setRoadmapResult(null);
+    setProgressError("");
   };
 
   const handleGenerate = async (e) => {
     e.preventDefault();
-    if (generating) return;
+    if (busy) return;
 
     const parsedDays = Number.parseInt(days, 10);
     const parsedMinutes = Number.parseInt(minutesPerDay, 10);
@@ -192,13 +214,58 @@ function PreparationRoadmap() {
       });
 
       setRoadmapResult(data);
-      setCachedRoadmap(matchId, data);
+      setProgressError("");
+      setSavedOffset(0);
+      setSavedRefresh((value) => value + 1);
     } catch (err) {
       setError(
         extractApiError(err, "Unable to generate preparation roadmap.")
       );
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const handleOpenRoadmap = async (roadmapId) => {
+    if (busy || loadingMatches) return;
+    setOpeningId(roadmapId);
+    setSavedError("");
+    setError("");
+    setProgressError("");
+    try {
+      const data = await getSavedRoadmap(roadmapId);
+      setMatchId(String(data.match_id));
+      setInterviewId(String(data.interview_id ?? ""));
+      setDays(data.total_days);
+      setMinutesPerDay(data.minutes_per_day);
+      setIncludeAiActivities(data.include_ai_activities);
+      setHistory(null);
+      setHistoryOffset(0);
+      setHistoryError("");
+      setHistoryRefresh((value) => value + 1);
+      setRoadmapResult(data);
+    } catch (err) {
+      setSavedError(extractApiError(err, "Unable to open the saved roadmap."));
+    } finally {
+      setOpeningId(null);
+    }
+  };
+
+  const handleCompletion = async (sessionId, completed) => {
+    if (busy || !roadmapResult?.roadmap_id) return;
+    const roadmapId = roadmapResult.roadmap_id;
+    setUpdatingSession(sessionId);
+    setProgressError("");
+    try {
+      const data = await saveStudySessionCompletion(roadmapId, sessionId, completed);
+      setRoadmapResult((previous) =>
+        previous?.roadmap_id === roadmapId ? { ...previous, ...data } : previous
+      );
+      setSavedRefresh((value) => value + 1);
+    } catch (err) {
+      setProgressError(extractApiError(err, "Unable to save progress. Please reopen the plan to check the latest saved state."));
+    } finally {
+      setUpdatingSession(null);
     }
   };
 
@@ -236,6 +303,76 @@ function PreparationRoadmap() {
       )}
 
       <div className="stack-lg">
+        <section className="card stack-md">
+          <div className="card-header" style={{ marginBottom: 0 }}>
+            <div>
+              <h2 className="card-title">Saved roadmaps</h2>
+              <p className="card-description">
+                Open a previous plan and continue tracking your study sessions.
+              </p>
+            </div>
+            <button type="button" className="btn btn-secondary btn-sm"
+              disabled={busy || savedLoading}
+              onClick={() => setSavedRefresh((value) => value + 1)}>
+              <RefreshIcon size={14} /> Refresh
+            </button>
+          </div>
+          {savedError && (
+            <div className="alert alert-error" role="alert">{savedError}</div>
+          )}
+          {savedLoading ? (
+            <div className="loading-state"><span className="spinner spinner-sm" /> Loading saved plans...</div>
+          ) : !savedPage?.items?.length ? (
+            !savedError && <p className="card-description">No saved roadmaps on this page.</p>
+          ) : (
+            <div className="stack-sm">
+              {savedPage.items.map((item) => (
+                <div className="criterion-card stack-sm" key={item.roadmap_id}>
+                  <div className="row-wrap" style={{ justifyContent: "space-between" }}>
+                    <strong>{item.job_title || "Preparation roadmap"}</strong>
+                    <span className="badge badge-neutral">Plan #{item.roadmap_id}</span>
+                  </div>
+                  <p className="card-description">
+                    Match #{item.match_id} · {item.total_days} days · {item.minutes_per_day} min/day
+                    {item.interview_id ? ` · Interview #${item.interview_id}` : ""}
+                    {" · "}{new Date(item.created_at).toLocaleDateString()}
+                  </p>
+                  {item.resume_filename && <p className="card-description">{item.resume_filename}</p>}
+                  <div className="row-wrap" style={{ justifyContent: "space-between" }}>
+                    <span className="tabular-nums">
+                      {item.progress.completed_sessions}/{item.progress.total_sessions} sessions
+                    </span>
+                    <strong className="tabular-nums">{item.progress.progress_percent}%</strong>
+                  </div>
+                  <div className="progress-track" role="progressbar" aria-label="Study completion"
+                    aria-valuemin={0} aria-valuemax={100} aria-valuenow={item.progress.progress_percent}>
+                    <div className="progress-fill" style={{ width: `${item.progress.progress_percent}%` }} />
+                  </div>
+                  <div>
+                    <button type="button" className="btn btn-secondary btn-sm"
+                      disabled={busy || loadingMatches}
+                      onClick={() => handleOpenRoadmap(item.roadmap_id)}>
+                      {openingId === item.roadmap_id ? "Opening..." :
+                        roadmapResult?.roadmap_id === item.roadmap_id ? "Reload saved plan" :
+                        item.progress.status === "completed" ? "Review plan" : "Open plan"}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {!savedLoading && (savedOffset > 0 || savedPage?.has_more) && (
+            <div className="row-wrap">
+              <button type="button" className="btn btn-secondary btn-sm"
+                disabled={busy || savedOffset === 0}
+                onClick={() => setSavedOffset(Math.max(0, savedOffset - SAVED_PAGE_SIZE))}>Newer plans</button>
+              <button type="button" className="btn btn-secondary btn-sm"
+                disabled={busy || !savedPage?.has_more}
+                onClick={() => setSavedOffset(savedPage.next_offset)}>Older plans</button>
+            </div>
+          )}
+        </section>
+
         {/* Configuration Form */}
         <section className="card">
           <div className="card-header">
@@ -274,7 +411,7 @@ function PreparationRoadmap() {
                     className="select"
                     value={matchId}
                     onChange={(e) => handleSelectMatch(e.target.value)}
-                    disabled={generating}
+                    disabled={busy}
                     required
                   >
                     {matches.map((m) => (
@@ -298,8 +435,9 @@ function PreparationRoadmap() {
                     onChange={(e) => {
                       setInterviewId(e.target.value);
                       setRoadmapResult(null);
+                      setProgressError("");
                     }}
-                    disabled={generating || historyLoading}
+                    disabled={busy || historyLoading}
                   >
                     <option value="">No interview feedback</option>
                     {interviewId && !selectedInterviewLoaded && (
@@ -320,7 +458,7 @@ function PreparationRoadmap() {
                     <div className="row-wrap">
                       <span className="field-hint" role="alert">{historyError}</span>
                       <button type="button" className="btn btn-secondary btn-sm"
-                        disabled={generating}
+                        disabled={busy}
                         onClick={() => setHistoryRefresh((value) => value + 1)}>
                         Retry
                       </button>
@@ -334,12 +472,12 @@ function PreparationRoadmap() {
                     (historyOffset > 0 || history.has_more) && (
                     <div className="row-wrap">
                       <button type="button" className="btn btn-secondary btn-sm"
-                        disabled={generating || historyOffset === 0}
+                        disabled={busy || historyOffset === 0}
                         onClick={() => setHistoryOffset(Math.max(0, historyOffset - 50))}>
                         Newer sessions
                       </button>
                       <button type="button" className="btn btn-secondary btn-sm"
-                        disabled={generating || !history.has_more}
+                        disabled={busy || !history.has_more}
                         onClick={() => setHistoryOffset(history.next_offset)}>
                         Older sessions
                       </button>
@@ -360,7 +498,7 @@ function PreparationRoadmap() {
                     step={1}
                     value={days}
                     onChange={(e) => setDays(e.target.value)}
-                    disabled={generating}
+                    disabled={busy}
                     required
                   />
                 </div>
@@ -378,7 +516,7 @@ function PreparationRoadmap() {
                     step={15}
                     value={minutesPerDay}
                     onChange={(e) => setMinutesPerDay(e.target.value)}
-                    disabled={generating}
+                    disabled={busy}
                     required
                   />
                   <span className="field-hint">
@@ -398,7 +536,7 @@ function PreparationRoadmap() {
                   type="checkbox"
                   checked={includeAiActivities}
                   onChange={(e) => setIncludeAiActivities(e.target.checked)}
-                  disabled={generating}
+                  disabled={busy}
                 />
                 <div>
                   <strong>Include AI-generated learning activities</strong>
@@ -417,9 +555,9 @@ function PreparationRoadmap() {
               >
                 <InfoIcon size={16} />
                 <div className="alert-content">
-                  Roadmaps are generated on demand and are not persisted in the
-                  database yet. Regenerate any time after completing more mock
-                  interview practice to update priorities.
+                  Every generated plan is saved automatically. Generate a new
+                  plan after more mock interview practice to update priorities;
+                  earlier plans and their study progress are preserved.
                 </div>
               </div>
 
@@ -427,7 +565,7 @@ function PreparationRoadmap() {
                 <button
                   type="submit"
                   className="btn btn-primary"
-                  disabled={generating || !matchId}
+                  disabled={busy || !ownedMatch}
                 >
                   {generating ? (
                     <>
@@ -438,7 +576,7 @@ function PreparationRoadmap() {
                     <>
                       <RefreshIcon size={15} />
                       {roadmapResult
-                        ? "Regenerate roadmap"
+                        ? "Generate a new roadmap"
                         : "Generate preparation roadmap"}
                     </>
                   )}
@@ -450,7 +588,25 @@ function PreparationRoadmap() {
 
         {/* Generated Schedule */}
         {roadmapResult?.roadmap && (
-          <RoadmapSchedule roadmap={roadmapResult.roadmap} />
+          <div className="stack-md">
+            <div className="row-wrap" style={{ justifyContent: "space-between" }}>
+              <h2>Saved plan #{roadmapResult.roadmap_id}</h2>
+              <span className="badge badge-emerald">
+                Match #{roadmapResult.match_id}
+              </span>
+            </div>
+            {progressError && (
+              <div className="alert alert-error" role="alert">{progressError}</div>
+            )}
+            <RoadmapSchedule
+              key={roadmapResult.roadmap_id}
+              roadmap={roadmapResult.roadmap}
+              progress={roadmapResult.progress}
+              onCompletion={handleCompletion}
+              progressDisabled={busy}
+              updatingSession={updatingSession}
+            />
+          </div>
         )}
       </div>
     </AppLayout>

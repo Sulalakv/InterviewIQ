@@ -12,7 +12,10 @@ import {
 } from "./Icons";
 import { formatEnumLabel } from "../utils/formatters";
 
-function RoadmapSchedule({ roadmap, compact = false }) {
+function RoadmapSchedule({
+  roadmap, compact = false, progress = null, onCompletion = null,
+  progressDisabled = false, updatingSession = null,
+}) {
   const dailyPlan = Array.isArray(roadmap?.daily_plan) ? roadmap.daily_plan : [];
   const priorityTopics = Array.isArray(roadmap?.priority_topics)
     ? roadmap.priority_topics
@@ -21,6 +24,8 @@ function RoadmapSchedule({ roadmap, compact = false }) {
     ? roadmap.unallocated_topics
     : [];
   const gen = roadmap?.activity_generation || null;
+  const canTrack = !compact && progress && typeof onCompletion === "function";
+  const completedIds = new Set(progress?.completed_session_ids || []);
 
   const [selectedDay, setSelectedDay] = useState(dailyPlan[0]?.day || 1);
 
@@ -83,9 +88,7 @@ function RoadmapSchedule({ roadmap, compact = false }) {
                 </div>
                 <div>
                   {gen.enriched_topic_count} topic(s) tailored using{" "}
-                  {gen.model || "the local AI model"}. Completion checkboxes are
-                  intentionally omitted because roadmap progress persistence is
-                  not yet supported.
+                  {gen.model || "the local AI model"}.
                 </div>
               </div>
             </div>
@@ -137,6 +140,24 @@ function RoadmapSchedule({ roadmap, compact = false }) {
         </div>
       )}
 
+      {canTrack && (
+        <section className="card stack-sm">
+          <div className="row-wrap" style={{ justifyContent: "space-between" }}>
+            <h2 className="card-title">Study progress</h2>
+            <strong className="tabular-nums">{progress.progress_percent}%</strong>
+          </div>
+          <div className="progress-track" role="progressbar" aria-label="Overall study completion"
+            aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.progress_percent}>
+            <div className="progress-fill" style={{ width: `${progress.progress_percent}%` }} />
+          </div>
+          <p className="card-description tabular-nums">
+            {progress.completed_sessions}/{progress.total_sessions} sessions completed ·{" "}
+            {progress.completed_minutes}/{progress.total_minutes} minutes
+          </p>
+          <p className="card-description">Completion is self-reported, not an assessment of competency.</p>
+        </section>
+      )}
+
       {/* Daily study schedule */}
       <div className={compact ? "stack-sm" : "card stack-md"}>
         {!compact && (
@@ -144,8 +165,9 @@ function RoadmapSchedule({ roadmap, compact = false }) {
             <div>
               <h2 className="card-title">Daily study schedule</h2>
               <p className="card-description">
-                Read-only personalized plan based on requirement priority,
-                resume evidence, and available interview feedback.
+                {canTrack
+                  ? "Mark completed activities to save your study progress."
+                  : "Read-only personalized plan based on requirement priority, resume evidence, and available interview feedback."}
               </p>
             </div>
             {roadmap.planning_explanation && (
@@ -169,7 +191,8 @@ function RoadmapSchedule({ roadmap, compact = false }) {
               }`}
               onClick={() => setSelectedDay(day.day)}
             >
-              Day {day.day}
+              Day {day.day}{canTrack &&
+                ` · ${day.sessions.filter((session) => completedIds.has(session.session_id)).length}/${day.sessions.length}`}
             </button>
           ))}
         </div>
@@ -222,6 +245,17 @@ function RoadmapSchedule({ roadmap, compact = false }) {
                 </div>
 
                 <p className="schedule-session-activity">{session.activity}</p>
+                {canTrack && session.session_id && (
+                  <label className="roadmap-completion">
+                    <input type="checkbox"
+                      checked={completedIds.has(session.session_id)}
+                      disabled={progressDisabled}
+                      onChange={(event) => onCompletion(session.session_id, event.target.checked)}
+                    />
+                    <span>{updatingSession === session.session_id ? "Saving..." :
+                      completedIds.has(session.session_id) ? "Completed" : "Mark as completed"}</span>
+                  </label>
+                )}
 
                 {!compact && session.completion_criterion && (
                   <div className="schedule-criterion">

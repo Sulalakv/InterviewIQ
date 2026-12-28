@@ -1542,7 +1542,26 @@ textarea:focus-visible {
   color: #ffffff;
 }
 
-/* Session row (Read-only schedule — NO checkboxes) */
+/* Study session and persisted completion control */
+.roadmap-completion {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--iq-ink-secondary);
+  width: fit-content;
+  cursor: pointer;
+}
+.roadmap-completion input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--iq-primary);
+}
+.roadmap-completion input:disabled {
+  cursor: wait;
+}
+
 .schedule-session {
   display: flex;
   flex-direction: column;

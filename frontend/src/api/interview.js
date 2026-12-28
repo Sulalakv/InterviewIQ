@@ -77,3 +77,23 @@ export const generatePreparationRoadmap = async (
   );
   return response.data;
 };
+
+export const getSavedRoadmaps = async ({ offset = 0, limit = 20, matchId = null } = {}) => {
+  const params = { offset, limit };
+  if (matchId !== null && matchId !== "") params.match_id = Number(matchId);
+  const response = await api.get("/jobs/preparation-roadmaps", { params });
+  return response.data;
+};
+
+export const getSavedRoadmap = async (roadmapId) => {
+  const response = await api.get(`/jobs/preparation-roadmaps/${roadmapId}`);
+  return response.data;
+};
+
+export const saveStudySessionCompletion = async (roadmapId, sessionId, completed) => {
+  const response = await api.patch(
+    `/jobs/preparation-roadmaps/${roadmapId}/sessions/${encodeURIComponent(sessionId)}`,
+    { completed }
+  );
+  return response.data;
+};

@@ -16,6 +16,7 @@ from backend.app.models.job import Job
 from backend.app.models.resume import Resume
 from backend.app.models.job_match import JobMatch
 from backend.app.models.interview_session import InterviewSession
+from backend.app.models.preparation_roadmap import PreparationRoadmap
 
 from backend.app.services.analysis.interview_coach import (
     InterviewCoach
@@ -32,6 +33,10 @@ from copy import deepcopy
 
 from backend.app.services.analysis.interview_history import (
     list_owned_interview_summaries
+)
+from backend.app.services.analysis.roadmap_history import (
+    prepare_saved_plan, serialize_saved_roadmap, list_owned_roadmaps,
+    get_owned_roadmap, apply_session_completion
 )
 
 from backend.app.services.analysis.preparation_planner import (
@@ -87,6 +92,11 @@ class PreparationRoadmapRequest(BaseModel):
     )
 
     include_ai_activities: bool = True
+
+class RoadmapCompletionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    completed: bool
+
 
 def get_owned_match(
     db: Session,
@@ -609,15 +619,111 @@ def generate_preparation_roadmap(
             "warnings": []
         }
 
-    # -----------------------------------------------------
-    # Return personalized preparation roadmap
-    # -----------------------------------------------------
+    # Save an immutable snapshot after AI inference; no transaction was
+    # held during inference. Re-check ownership before writing.
+    try:
+        saved_plan = prepare_saved_plan(roadmap)
+        get_owned_match(db, match_id, user_id)
+        if request.interview_id is not None:
+            interview = get_owned_interview(db, request.interview_id, user_id)
+            if interview.match_id != match_id:
+                raise HTTPException(status_code=404, detail="Interview session not found for this job match.")
+        saved = PreparationRoadmap(
+            match_id=match_id,
+            interview_id=request.interview_id,
+            include_ai_activities=request.include_ai_activities,
+            plan_data=saved_plan,
+            completed_session_ids=[]
+        )
+        db.add(saved)
+        db.flush()
+        db.refresh(saved)
+        result = serialize_saved_roadmap(saved)
+        db.commit()
+        return {"message": "Preparation roadmap generated and saved successfully", **result}
+    except HTTPException:
+        db.rollback()
+        raise
+    except (SQLAlchemyError, ValueError, KeyError, TypeError) as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail="Unable to save the preparation roadmap."
+        ) from error
 
-    return {
-        "message": (
-            "Preparation roadmap generated successfully"
-        ),
-        "match_id": match_id,
-        "interview_id": request.interview_id,
-        "roadmap": roadmap
-    }
+
+# =========================================================
+# SAVED PREPARATION ROADMAPS
+# =========================================================
+
+def roadmap_models():
+    return dict(
+        roadmap_model=PreparationRoadmap, match_model=JobMatch,
+        job_model=Job, resume_model=Resume
+    )
+
+
+@router.get("/preparation-roadmaps")
+def list_preparation_roadmaps(
+    match_id: int | None = Query(default=None, gt=0),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    try:
+        return list_owned_roadmaps(
+            db, user_id=current_user.id, match_id=match_id,
+            offset=offset, limit=limit, **roadmap_models()
+        )
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Unable to load saved roadmaps.") from error
+
+
+@router.get("/preparation-roadmaps/{roadmap_id:int}")
+def retrieve_preparation_roadmap(
+    roadmap_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    try:
+        row = get_owned_roadmap(
+            db, roadmap_id=roadmap_id, user_id=current_user.id, **roadmap_models()
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Preparation roadmap not found.")
+        return serialize_saved_roadmap(row)
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Unable to load the saved roadmap.") from error
+
+
+@router.patch("/preparation-roadmaps/{roadmap_id:int}/sessions/{session_id}")
+def update_roadmap_session(
+    roadmap_id: int,
+    session_id: str,
+    request: RoadmapCompletionRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    try:
+        row = get_owned_roadmap(
+            db, roadmap_id=roadmap_id, user_id=current_user.id,
+            lock=True, **roadmap_models()
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Preparation roadmap not found.")
+        try:
+            apply_session_completion(row, session_id, request.completed)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Study session not found.")
+        db.flush()
+        result = serialize_saved_roadmap(row, include_plan=False)
+        db.commit()
+        return result
+    except HTTPException:
+        db.rollback()
+        raise
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Unable to save study progress.") from error
